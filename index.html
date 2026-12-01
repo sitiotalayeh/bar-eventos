@@ -2,7 +2,7 @@
 <title>Bar de Eventos</title>
 <meta name="apple-mobile-web-app-title" content="Bar de Eventos">
 <meta name="theme-color" content="#4A3020">
-<link rel="apple-touch-icon" id="ic-apple" href="icone-eventos.png">
+<link rel="apple-touch-icon" sizes="180x180" id="ic-apple" href="icone-eventos.png?v=3">
 <link rel="icon" id="ic-fav" type="image/png" href="icone-eventos.png">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap">
@@ -3813,7 +3813,7 @@ async function enviarLocaisParaNuvem(){
 /* ═══════════ dados locais ═══════════ */
 
 /* ícone da tela de início: o Sítio Talayeh usa a própria logo; os outros organizadores, o ícone padrão */
-const ICONE_TALAYEH = new URL("icone-eventos-talayeh.png", location.href).href;
+const ICONE_TALAYEH = new URL("icone-eventos-talayeh.png?v=3", location.href).href;
 function ajustarIcone(){
   try{
     const nosso = /talayeh/.test(String(LICENCA.nome||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,""));
