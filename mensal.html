@@ -4822,6 +4822,7 @@ function telaAjustes(){
       <div class="btns">
         <button class="bt bt-quieto" data-acao="pdf-cardapio">Cardápio com QR do PIX</button>
         <button class="bt bt-quieto" data-acao="fichas-escolher">Fichas para recorte</button>
+        <button class="bt bt-quieto" data-acao="comandas-escolher">Comandas para anotar à mão</button>
       </div>
     </div>
 
@@ -5411,6 +5412,98 @@ async function pdfFichas(pedido, numerar){
   doc.setTextColor(0,0,0);
   await entregar("fichas_"+(slug(ev.nome)||"evento")+".pdf", doc.output("blob"), "application/pdf");
   aviso("<b>"+fichas.length+" fichas</b>"+Math.ceil(fichas.length/(COLS*LINS))+" folha(s) A4", 4000);
+}
+/* ── comandas em papel para anotar à mão ── */
+async function pdfComandas(folhas, inicio){
+  const J = window.jspdf && window.jspdf.jsPDF; if(!J){ aviso("<b>PDF indisponível</b>"); return; }
+  const ps = produtosAtivos(); if(!ps.length){ aviso("<b>Nenhum produto ativo</b>"); return; }
+  const doc = new J({unit:"mm", format:"a4"});
+  const mensal = /mensal/i.test(PRODUTO.nome||"");
+  const COR = mensal? [19,41,75] : [74,52,36], OURO = [176,125,22], TINTA = [30,30,40], CINZA = [120,120,130];
+  const MX = 8, MY = 8, COLS = 2, W = (210-2*MX)/COLS;
+  const linhas = Math.ceil(ps.length/2);
+  const FIXO = 48;                      /* cabeçalho + títulos + rodapé */
+  let LINS = 3, passo = 5.6;
+  for(const l of [3,2,1]){ LINS = l; const Hl = (297-2*MY)/l; passo = Math.min(5.6, (Hl-FIXO)/linhas); if(passo >= 4.6 || l===1){ passo = Math.max(3.2, passo); break; } }
+  const H = (297-2*MY)/LINS, porFolha = COLS*LINS;
+  /* sobra de espaço vira linhas em branco, para anotar outros itens */
+  const totalLinhas = Math.max(linhas, Math.floor((H-FIXO)/Math.max(passo, 5.2)));
+  if(totalLinhas > linhas) passo = Math.min(5.6, (H-FIXO)/totalLinhas);
+  const logo = logoEvento() || logoOrg();
+  let lp = null; if(logo){ try{ lp = doc.getImageProperties(logo); }catch(e){ lp = null; } }
+  const nomeBar = txtPdf(org().nome || (S.evento&&S.evento.nome) || "");
+  const terceiro = mensal? "MÊS" : "DATA";
+  const espaco = (t)=> t.split("").join(" ");
+  const fsItem = passo>=5 ? 7.6 : passo>=4 ? 6.6 : 5.8;
+  let num = inicio || 0;
+  for(let fl=0; fl<folhas; fl++){
+    if(fl>0) doc.addPage();
+    doc.setDrawColor(160); doc.setLineWidth(.2); doc.setLineDashPattern([1.5,1.5],0);
+    for(let c=0;c<=COLS;c++) doc.line(MX+c*W, MY-3, MX+c*W, 297-MY+3);
+    for(let l=0;l<=LINS;l++) doc.line(MX-3, MY+l*H, 210-MX+3, MY+l*H);
+    doc.setLineDashPattern([],0);
+    for(let k=0;k<porFolha;k++){
+      const x = MX + (k%COLS)*W, y = MY + Math.floor(k/COLS)*H, xi = x+5, xf = x+W-5;
+      /* cabeçalho */
+      let xt = xi;
+      if(lp){ try{ const alt = 11, lg = Math.min(18, alt*lp.width/lp.height);
+        doc.addImage(logo, /png/i.test(logo.slice(0,30))?"PNG":"JPEG", xi, y+4, lg, lg*lp.height/lp.width); xt = xi + lg + 3; }catch(e){} }
+      doc.setTextColor(...COR); doc.setFont("helvetica","bold"); doc.setFontSize(13);
+      doc.text(espaco("COMANDA"), xt, y+9.5);
+      doc.setTextColor(...OURO); doc.setFontSize(6.5);
+      doc.text(espaco(nomeBar.toUpperCase()).slice(0,60), xt, y+13.5);
+      doc.setTextColor(...CINZA); doc.setFont("helvetica","normal"); doc.setFontSize(6.5);
+      doc.text("Nº", xf-22, y+7);
+      doc.setDrawColor(...COR); doc.setLineWidth(.3); doc.line(xf-22, y+12.5, xf, y+12.5);
+      if(num){ doc.setTextColor(...COR); doc.setFont("helvetica","bold"); doc.setFontSize(11); doc.text(String(num).padStart(4,"0"), xf, y+11.5, {align:"right"}); num++; }
+      doc.setDrawColor(...COR); doc.setLineWidth(.5); doc.line(xi, y+16, xf, y+16);
+      /* nome, telefone, mês/data */
+      const yc = y+22; doc.setTextColor(...CINZA); doc.setFont("helvetica","normal"); doc.setFontSize(6);
+      const larg = xf-xi, c1 = xi, c2 = xi+larg*0.45, c3 = xi+larg*0.78;
+      doc.text("NOME", c1, yc); doc.text("TELEFONE", c2, yc); doc.text(terceiro, c3, yc);
+      doc.setDrawColor(170); doc.setLineWidth(.2);
+      doc.line(c1+8, yc+.5, c2-3, yc+.5); doc.line(c2+12, yc+.5, c3-3, yc+.5); doc.line(c3+(mensal?6:7), yc+.5, xf, yc+.5);
+      /* tabela em duas colunas */
+      const yt = y+26, cw = (larg-4)/2;
+      [0,1].forEach(cI=>{
+        const x0 = xi + cI*(cw+4);
+        doc.setFillColor(...COR); doc.rect(x0, yt, cw, 5, "F");
+        doc.setTextColor(255,255,255); doc.setFont("helvetica","bold"); doc.setFontSize(6);
+        doc.text("ITEM", x0+cw*0.34, yt+3.4, {align:"center"}); doc.text("QTD", x0+cw*0.78, yt+3.4, {align:"center"}); doc.text("R$", x0+cw*0.93, yt+3.4, {align:"center"});
+        const lista = ps.slice(cI*linhas, (cI+1)*linhas);
+        lista.forEach((pr, i)=>{
+          const yy = yt + 5 + (i+1)*passo;
+          doc.setTextColor(...TINTA); doc.setFont("helvetica","normal");
+          const preco = "R$ "+fmt(pr.p).replace(/,00$/,""), cabe = cw*0.69 - 2.2;
+          /* diminui a letra até o nome inteiro caber; só corta se ficar pequeno demais */
+          let fs = fsItem, nm = txtPdf(pr.n);
+          const mede = (f)=>{ doc.setFontSize(f); const a = doc.getTextWidth(nm); doc.setFontSize(f-1.6); return a + 1 + doc.getTextWidth(preco); };
+          while(fs > 5.2 && mede(fs) > cabe) fs -= 0.2;
+          if(mede(fs) > cabe){ doc.setFontSize(fs); while(nm.length>3 && doc.getTextWidth(nm+"…")+1+doc.setFontSize(fs-1.6).getTextWidth(preco) > cabe){ doc.setFontSize(fs); nm = nm.slice(0,-1); } nm = nm.trim()+"…"; }
+          doc.setFontSize(fs); doc.text(nm, x0+1, yy-1.3);
+          const wn = doc.getTextWidth(nm);
+          doc.setTextColor(...OURO); doc.setFontSize(fs-1.6); doc.text(preco, x0+1+wn+1, yy-1.3);
+          doc.setDrawColor(200); doc.setLineWidth(.15); doc.line(x0, yy, x0+cw, yy);
+        });
+        for(let i=lista.length; i<totalLinhas; i++){ const yy = yt + 5 + (i+1)*passo; doc.setDrawColor(200); doc.setLineWidth(.15); doc.line(x0, yy, x0+cw, yy); }
+        const yfim = yt + 5 + totalLinhas*passo;
+        doc.setDrawColor(215); doc.setLineWidth(.15);
+        doc.line(x0+cw*0.69, yt+5, x0+cw*0.69, yfim); doc.line(x0+cw*0.87, yt+5, x0+cw*0.87, yfim);
+      });
+      /* rodapé */
+      const yr = y+H-6;
+      doc.setTextColor(...CINZA); doc.setFont("helvetica","normal"); doc.setFontSize(5.8);
+      doc.text("PIX  ·  DINHEIRO  ·  CARTÃO", xi, yr);
+      const bx = xf-44, by = yr-7;
+      doc.setDrawColor(...COR); doc.setLineWidth(.4); doc.rect(bx, by, 44, 9);
+      doc.setFillColor(...OURO); doc.rect(bx, by, 1.2, 9, "F");
+      doc.setTextColor(...COR); doc.setFont("helvetica","bold"); doc.setFontSize(7); doc.text("TOTAL", bx+4, by+5.8);
+      doc.setDrawColor(...COR); doc.setLineWidth(.25); doc.line(bx+16, by+6.3, bx+41, by+6.3);
+    }
+  }
+  doc.setTextColor(0,0,0);
+  await entregar("comandas_"+(slug(nomeBar)||"bar")+".pdf", doc.output("blob"), "application/pdf");
+  aviso("<b>"+(folhas*porFolha)+" comandas</b>"+folhas+" folha(s) A4 · "+porFolha+" por folha", 4500);
 }
 /* ── cardápio para imprimir ── */
 async function pdfCardapio(){
@@ -6386,6 +6479,21 @@ document.addEventListener("click", async (e)=>{
     }
     if(a==="secao"){ S.secao = el.dataset.secao||""; desenhar(); try{ window.scrollTo(0,0); }catch(e){} return; }
     if(a==="pdf-cardapio"){ pdfCardapio(); return; }
+    if(a==="comandas-escolher"){
+      const n = produtosAtivos().length;
+      folha(`<div class="olho">Comandas para imprimir</div>
+        <p class="nota" style="margin-top:8px">Comanda em papel com os ${n} produtos ativos e os valores, para anotar à mão quando precisar. Cada folha A4 tem várias comandas para recortar.</p>
+        <div class="linha-campos">
+          <div><label class="rot" for="cm-folhas">Quantas folhas</label><input class="campo" id="cm-folhas" inputmode="numeric" value="2"></div>
+          <div><label class="rot" for="cm-num">Numerar a partir de</label><input class="campo" id="cm-num" inputmode="numeric" placeholder="sem número"></div>
+        </div>
+        <div class="btns"><button class="bt bt-ouro" data-acao="comandas-gerar">Gerar PDF</button><button class="bt bt-quieto" data-fechar>Cancelar</button></div>`); return;
+    }
+    if(a==="comandas-gerar"){
+      const f = Math.max(1, Math.min(50, parseInt(String($("cm-folhas").value||"1").replace(/\D/g,""),10)||1));
+      const ini = parseInt(String($("cm-num").value||"").replace(/\D/g,""),10);
+      fechaFolha(); pdfComandas(f, ini>0? ini : 0); return;
+    }
     if(a==="trocar-org"){
       folha(`<div class="olho">Licença</div>
         <h2 style="font-family:var(--disp);font-size:22px;text-transform:uppercase;margin:4px 0 8px">Usar outra licença</h2>
