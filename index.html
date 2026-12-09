@@ -4900,18 +4900,26 @@ function folhaPix(valor, acao){
 }
 function folhaCliente(total){
   const busca = slug(S.buscaCli||"");
-  const achados = C.contas.filter(c=>!busca || slug(c.nome).includes(busca)).slice(0,8);
+  /* todos os nomes, com conta aberta ou só no cadastro, numa lista só em ordem alfabética */
+  const achados = C.contas.filter(c=>!busca || slug(c.nome).includes(busca));
   const jaTem = new Set(C.contas.map(c=>c.slug));
-  const doCadastro = S.pessoas.filter(p=>!jaTem.has(p.slug) && (!busca || slug(p.nome).includes(busca)))
-    .sort((a,b)=>(b.ts||0)-(a.ts||0)).slice(0,6);
+  const doCadastro = S.pessoas.filter(p=>!jaTem.has(p.slug) && (!busca || slug(p.nome).includes(busca)));
+  const porNome = (a,b)=>String(a.nome||"").localeCompare(String(b.nome||""), "pt-BR", {sensitivity:"base"});
+  const todosAZ = achados.map(c=>({conta:true, x:c, nome:c.nome})).concat(doCadastro.map(p=>({conta:false, x:p, nome:p.nome}))).sort(porNome);
   folha(`<div class="olho">No fiado de quem?</div>
     <div class="placa larga g"><em>a lançar</em><strong>R$ ${fmt(total)}</strong></div>
     <input class="campo" id="in-cli" placeholder="Nome do cliente" value="${esc(S.buscaCli||"")}" autocomplete="off">
     <div class="lista">
-      ${achados.map(c=>`<button class="conta" data-fiado="${esc(c.slug)}"><span class="corpo">
-        <span class="nome">${esc(c.nome)}</span><span class="sub">${c.saldo>0.004? "já deve "+fmt(c.saldo):"em dia"}</span></span>
-        <span class="saldo" style="font-size:14px">lançar</span></button>`).join("")}
-      ${doCadastro.length? `<p class="nota" style="margin-top:6px">Do cadastro de clientes — já compraram em outros eventos:</p>
+      ${todosAZ.length? `<p class="nota" style="margin:2px 0 6px">${todosAZ.length} nome(s) em ordem alfabética${busca? " com “"+esc(S.buscaCli.trim())+"”":""}. Confira antes de abrir conta nova.</p>`:""}
+      ${todosAZ.map(({conta, x})=> conta
+        ? `<button class="conta" data-fiado="${esc(x.slug)}"><span class="corpo">
+            <span class="nome">${esc(x.nome)}</span><span class="sub">${x.saldo>0.004? "já deve "+fmt(x.saldo):"conta aberta · em dia"}</span></span>
+            <span class="saldo" style="font-size:14px">lançar</span></button>`
+        : `<button class="conta" data-fiado-cadastro="${esc(x.slug)}" style="border-left:4px solid var(--latao)">
+            <span class="corpo"><span class="nome">${esc(x.nome)}</span>
+            <span class="sub">${x.fone? esc(x.fone)+" · ":""}cadastro · ${esc(x.ultimoEvento||"sem conta aberta agora")}</span></span>
+            <span class="saldo" style="font-size:14px;color:var(--latao-sv)">lançar</span></button>`).join("")}
+      ${false? `<p class="nota" style="margin-top:6px">Do cadastro de clientes — já compraram em outros eventos:</p>
         ${doCadastro.map(p=>`<button class="conta" data-fiado-cadastro="${esc(p.slug)}" style="border-left:4px solid var(--latao)">
           <span class="corpo"><span class="nome">${esc(p.nome)}</span>
           <span class="sub">${p.fone? esc(p.fone)+" · ":""}${esc(p.ultimoEvento||"cadastro geral")}</span></span>
