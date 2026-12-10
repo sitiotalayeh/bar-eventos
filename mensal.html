@@ -3366,7 +3366,7 @@ S.travado = false; guardar("travado", false);   /* modo operador antigo: substit
 function papel(){
   if(!S.db) return "gestor";
   const eu = (S.aparelhos||[]).find(a=>a.id===S.dev);
-  if(eu){ const p = eu.cliente? "cliente" : eu.gerente? "gestor" : eu.comanda? "comanda" : "comum"; if(lembrar("papel","")!==p) guardar("papel", p); return p; }
+  if(eu){ const p = eu.cliente? "cliente" : eu.gerente? "gestor" : eu.comanda? "comanda" : eu.fornecedor? "fornecedor" : "comum"; if(lembrar("papel","")!==p) guardar("papel", p); return p; }
   if(S.apPronto && !(S.aparelhos||[]).some(a=>a.gerente)) return "gestor";
   return lembrar("papel", "") || "comum";
 }
@@ -3665,18 +3665,18 @@ function tentarConvite(){
     const eu = meuAparelho();
     const antigo = snap.exists && snap.data().usadoPor && snap.data().usadoPor!==S.dev ? snap.data().usadoPor : "";
     const tirarAntigo = ()=>{ if(!antigo) return; const a = (S.aparelhos||[]).find(x=>x.id===antigo);
-      if(!a || (!a.principal && (a.convite===tok || a.cliente || a.comanda))) refAparelho(antigo).delete().catch(()=>{}); };
+      if(!a || (!a.principal && (a.convite===tok || a.cliente || a.comanda || a.fornecedor))) refAparelho(antigo).delete().catch(()=>{}); };
     if(!snap.exists || snap.data().revogado){ aviso("<b>Convite inválido ou cancelado</b>Peça um novo convite ao responsável", 6000); }
     else if(eu && (eu.principal || (eu.gerente && snap.data().tipo!=="gerente"))){ aviso("<b>Este aparelho é de gestão</b>O convite não foi usado aqui", 6000); }
-    else if(snap.data().tipo==="gerente" || snap.data().tipo==="comanda"){
-      const cv = snap.data(), ger = cv.tipo==="gerente";
-      S.posto = cv.nome; guardar("posto", S.posto); guardar("papel", ger? "gestor" : "comanda");
+    else if(snap.data().tipo==="gerente" || snap.data().tipo==="comanda" || snap.data().tipo==="fornecedor"){
+      const cv = snap.data(), ger = cv.tipo==="gerente", forn = cv.tipo==="fornecedor";
+      S.posto = cv.nome; guardar("posto", S.posto); guardar("papel", ger? "gestor" : forn? "fornecedor" : "comanda");
       S.registrarDepois = false;
       try{
         await refAparelho().set({dev:S.dev, posto:S.posto, modelo:modeloAparelho(), visto:Date.now(), criado:(eu&&eu.criado)||Date.now(),
-          situacao:"ativo", cliente:false, gerente:ger, principal:false, comanda:!ger, convite:tok}, {merge:true});
+          situacao:"ativo", cliente:false, gerente:ger, principal:false, comanda:!ger && !forn, fornecedor:forn, convite:tok}, {merge:true});
         S.db.collection("convites").doc(tok).set({usadoPor:S.dev, usadoEm:Date.now()}, {merge:true}).catch(()=>{}); tirarAntigo();
-        aviso(ger? "<b>Bem-vindo, "+esc(cv.nome)+"!</b>Você entrou como gerente" : "<b>Comanda fixa pronta</b>Cada cliente toca no próprio nome", 6000);
+        aviso(ger? "<b>Bem-vindo, "+esc(cv.nome)+"!</b>Você entrou como gerente" : forn? "<b>Bem-vindo, "+esc(cv.nome)+"!</b>Aqui você vê o estoque e lança as entregas" : "<b>Comanda fixa pronta</b>Cada cliente toca no próprio nome", 6000);
       }catch(e){ aviso("<b>Não consegui ativar o convite</b>Confira a internet e abra o link de novo", 6000); }
     }
     else {
@@ -3786,12 +3786,13 @@ function cardAparelhos(){
           
           ${sit==="ativo" && !a.gerente? `<button class="bt bt-quieto bt-mini" data-ap="cliente:${esc(a.id)}">${a.cliente? "Trocar a conta" : "Tornar cliente"}</button>`:""}
           ${sit==="ativo" && !a.comanda? `<button class="bt bt-quieto bt-mini" data-ap="comanda:${esc(a.id)}">Virar comanda fixa</button>`:""}
-          ${sit==="ativo" && (a.cliente || a.comanda)? `<button class="bt bt-quieto bt-mini" data-ap="vender:${esc(a.id)}">Voltar a vender</button>`:""}
+          ${sit==="ativo" && !a.gerente && !a.fornecedor? `<button class="bt bt-quieto bt-mini" data-ap="fornecedor:${esc(a.id)}">Tornar fornecedor</button>`:""}
+          ${sit==="ativo" && (a.cliente || a.comanda || a.fornecedor)? `<button class="bt bt-quieto bt-mini" data-ap="vender:${esc(a.id)}">Voltar a vender</button>`:""}
           <button class="bt bt-quieto bt-mini" data-ap="remover:${esc(a.id)}">Remover</button>`;
       }
       return `<div class="aparelho">
         <div class="ap-topo"><span class="ap-nome">${esc(a.posto||"sem nome")}${eu? ' <em>(este)</em>':""}</span>
-          <span class="ap-sit" style="background:${a.gerente? "var(--latao)" : cor[sit]}">${a.principal? "dono" : a.gerente? "gerente" : (a.cliente && sit==="ativo")? "cliente" : (a.comanda && sit==="ativo")? "comanda" : nomeSit[sit]}</span></div>
+          <span class="ap-sit" style="background:${a.gerente? "var(--latao)" : cor[sit]}">${a.principal? "dono" : a.gerente? "gerente" : (a.cliente && sit==="ativo")? "cliente" : (a.comanda && sit==="ativo")? "comanda" : (a.fornecedor && sit==="ativo")? "fornecedor" : nomeSit[sit]}</span></div>
         <div class="nota">${esc(a.modelo||"")} · visto ${haQuanto(a.visto)}${a.cliente? " · conta de "+esc(a.cliNome||""):""}${a.local==="mensal"? " · vende no bar mensal":""}</div>
         ${bts? `<div class="btns-lado" style="margin-top:8px">${bts}</div>`:""}
       </div>`; }).join("") || `<p class="nota">Nenhum aparelho registrado ainda.</p>`}</div>
@@ -3957,15 +3958,16 @@ function pintarTopo(){
   if(S.evento && S.evento.ini) partes.push([org().nome, periodo(S.evento.ini, S.evento.fim)].filter(Boolean).join(" · "));
   if(papel()==="cliente"){ partes.length = 0; if(org().nome) partes.push(org().nome); partes.push("conta de "+(meuCliente().nome||"cliente")); }
   else if(papel()==="comanda"){ partes.length = 0; if(org().nome) partes.push(org().nome); partes.push("comanda do bar"); }
+  else if(papel()==="fornecedor"){ partes.length = 0; if(org().nome) partes.push(org().nome); partes.push("fornecedor · "+(S.posto||"")); }
   else { if(S.posto) partes.push(S.posto); if(!admin()) partes.push("venda"); }
   $("t-sub").textContent = partes.join(" · ") || "bar mensal ainda não aberto";
   $("t-lock").hidden = !S.travado;
   pintarSinal();
 }
 function pintarMenu(){
-  const abas = [["vender","🛒","Vender"]];
+  const abas = papel()==="fornecedor"? [["estoque","📦","Estoque"]] : [["vender","🛒","Vender"]];
   if(admin()) abas.push(["contas","📒","Fiado"], ["estoque","📦","Estoque"], ["caixa","📊","Relatórios"], ["ajustes","⚙️","Ajustes"]);
-  if(!abas.some(a=>a[0]===S.aba)) S.aba = "vender";
+  if(!abas.some(a=>a[0]===S.aba)) S.aba = abas[0][0];
   const devendo = C.contas.filter(c=>c.saldo>0.004).length;
   const alertas = (C.alertas||[]).length;
   $("menu").innerHTML = abas.map(([k,ic,r])=>
@@ -4316,12 +4318,13 @@ async function folhaMesCliente(evId){
       ${blocoPixCliente(conta.saldo, evId)}`);
   }catch(e){ folha(`<p class="nota">Não consegui carregar agora. Confira a internet.</p>`); }
 }
-const TIPO_CONV = {cliente:"Cliente", comanda:"Comanda fixa do bar", gerente:"Gerente"};
+const TIPO_CONV = {cliente:"Cliente", comanda:"Comanda fixa do bar", gerente:"Gerente", fornecedor:"Fornecedor"};
 function linkConvite(cv){
   const site = /^https?:/.test(location.href) ? location.origin + location.pathname : (PRODUTO.site||"");
   return site + "#convite=" + cv.id + "&n=" + encodeURIComponent(LICENCA.nome||"") + "&k=" + (LICENCA.chave||"");
 }
 function msgConvite(cv){
+  if(cv.tipo==="fornecedor") return `Olá, ${cv.nome}! 🤝\n\nEste é o seu acesso de *fornecedor* ao estoque do bar${org().nome? " do "+org().nome:""}: você vê o que está acabando e lança as entregas.\n\n1. Abra este link no Safari (iPhone) ou Chrome (Android):\n${linkConvite(cv)}\n2. Toque em Compartilhar > Adicionar à Tela de Início\n\nNão repasse este link.`;
   const m = S.eventos.find(e=>e.id===mesAberto());
   if(cv.tipo==="gerente") return `Olá, ${cv.nome}! 🤠\n\nVocê foi convidado como *gerente* do Bar Mensal${org().nome? " do "+org().nome:""}: vender, cobrar, convidar clientes e fechar o mês.\n\n1. Abra este link no Safari (iPhone) ou Chrome (Android):\n${linkConvite(cv)}\n2. Toque em Compartilhar > Adicionar à Tela de Início\n\nNão repasse este link: ele dá acesso de gerente.`;
   if(cv.tipo==="comanda") return `Link da *comanda fixa* do Bar Mensal${org().nome? " do "+org().nome:""}.\n\nAbra no aparelho que vai ficar no bar (Safari no iPhone/iPad, Chrome no Android):\n${linkConvite(cv)}\n\nDepois toque em Compartilhar > Adicionar à Tela de Início. Cada cliente toca no próprio nome e lança o que pegou.`;
@@ -4365,6 +4368,7 @@ function secMensal(){
         <select class="campo" id="cv-tipo" aria-label="Tipo de acesso">
           <option value="cliente">Cliente (lança no próprio celular)</option>
           <option value="comanda">Comanda fixa do bar (aparelho no balcão)</option>
+          <option value="fornecedor">Fornecedor (vê e lança o estoque)</option>
           ${souPrincipal()? `<option value="gerente">Gerente (fecha o mês, cobra e convida)</option>`:""}
         </select>
         <input class="campo" id="cv-nome" placeholder="Nome de quem vai usar (cliente, gerente ou do aparelho)" list="cv-lista" autocomplete="off">
@@ -4382,7 +4386,7 @@ function secMensal(){
 function folhaConvite(cv){
   if(cv.tipo && cv.tipo!=="cliente") return folha(`<div class="olho">Convite · ${esc(TIPO_CONV[cv.tipo]||"")}</div>
     <h2 style="font-family:var(--disp);font-size:22px;margin:4px 0 8px">${esc(cv.nome)}</h2>
-    <p class="nota">${cv.tipo==="gerente"? "Quem abrir o link entra como <b>gerente</b>: vende, cobra, convida clientes e fecha o mês." : "Abra o link no aparelho que vai ficar no bar. Ele vira a <b>comanda fixa</b>: cada cliente toca no próprio nome e lança o que pegou."}</p>
+    <p class="nota">${cv.tipo==="fornecedor"? "Quem abrir o link entra como <b>fornecedor</b>: vê o estoque e lança as entregas, sem ver vendas, contas nem clientes." : cv.tipo==="gerente"? "Quem abrir o link entra como <b>gerente</b>: vende, cobra, convida clientes e fecha o mês." : "Abra o link no aparelho que vai ficar no bar. Ele vira a <b>comanda fixa</b>: cada cliente toca no próprio nome e lança o que pegou."}</p>
     <div class="btns"><button class="bt bt-ok" data-acao="convite-zap" data-id="${esc(cv.id)}">Enviar no WhatsApp${cv.fone? " para "+esc(foneBR(cv.fone)):""}</button>
       <button class="bt bt-quieto" data-copiar="${esc(linkConvite(cv))}" data-rotulo="Link copiado">Copiar link</button></div>
     <p class="nota" style="margin-top:8px">O link vale para um aparelho. Para tirar o acesso depois, use Tirar acesso na lista.</p>`);
@@ -4559,15 +4563,16 @@ function telaEstoque(){
         : `sem controle${x.p.custo>0? " · custo "+fmt(x.p.custo):""} · vendeu ${x.sai}`}</span></span>
     <span class="saldo"><b>${x.controla? x.saldo : "–"}</b><span>${x.controla? "em estoque" : "lançar"}</span></span></button>`;
   const margem = r.receitaComCusto>0 ? (r.lucro/r.receitaComCusto*100) : 0;
-  return `<div class="placas">
+  const forn = papel()==="fornecedor";
+  return `${forn? `<div class="faixa" style="margin-top:0">Toque no produto para <b>lançar a entrega</b>. Os itens em vermelho ou amarelo estão acabando.</div>` : `<div class="placas">
       <div class="placa ${r.lucro>=0?"":"ouro"}"><em>lucro bruto</em>
         <strong class="${r.lucro>=0?"verde":"vermelho"}">R$ ${fmt(r.lucro)}</strong>
         <span>margem de ${margem.toFixed(0)}% nas vendas com custo</span></div>
       <div class="placa"><em>parado em estoque</em><strong>R$ ${fmt(r.valorEstoque)}</strong><span>a preço de compra</span></div>
-    </div>
+    </div>`}
     ${C.alertas.length? `<div class="faixa alerta" style="margin-top:12px"><b>🚨 Decidir compra:</b>
       ${C.alertas.map(x=>esc(x.p.n)+" <b>("+(x.saldo>0?x.saldo:"acabou")+")</b>").join(", ")}.</div>`:""}
-    ${r.semCusto>0.004? `<p class="nota" style="margin:10px 2px">${fmt(r.semCusto)} em vendas ainda sem custo cadastrado — o lucro não conta essa parte.</p>`:""}
+    ${!forn && r.semCusto>0.004? `<p class="nota" style="margin:10px 2px">${fmt(r.semCusto)} em vendas ainda sem custo cadastrado — o lucro não conta essa parte.</p>`:""}
     <div class="card"><h3>📦 Com controle de estoque<span class="sub-h">${controlados.length} itens</span></h3>
       <div class="chips" style="margin-bottom:10px"><button class="chip" data-acao="est-ordem" data-v="situacao" aria-pressed="${!azEst}">Acabando primeiro</button>
         <button class="chip" data-acao="est-ordem" data-v="az" aria-pressed="${azEst}">A → Z</button></div>
@@ -4594,13 +4599,13 @@ function folhaEstoque(id){
       <div class="btns"><button class="bt bt-ouro" data-entrada="${esc(p.id)}">Lançar entrada</button></div>
       <p class="nota">A entrada guarda o custo de compra. Esse custo passa a valer para o lucro deste item.</p>
     </div>
-    <div class="card"><h3>Corrigir pela contagem</h3>
+    ${papel()==="fornecedor"? "" : `<div class="card"><h3>Corrigir pela contagem</h3>
       <label class="rot" for="en-cont">Quantidade que tem agora${x.controla? ` (o sistema diz ${x.saldo})`:""}</label>
       <input class="campo" id="en-cont" inputmode="numeric" placeholder="Ex.: 0">
       <div class="btns"><button class="bt bt-quieto" data-contagem="${esc(p.id)}">Corrigir estoque</button></div>
       <p class="nota">Use quando contar e o número não bater, ou para zerar o item. Fica registrado como ajuste, sem custo.</p>
-    </div>
-    <div class="card"><h3>Avisar quando chegar em</h3>
+    </div>`}
+    ${papel()==="fornecedor"? "" : `<div class="card"><h3>Avisar quando chegar em</h3>
       <div class="linha-campos">
         <div><label class="rot" for="en-min">Quantidade mínima</label>
           <input class="campo" id="en-min" inputmode="numeric" value="${p.min>0? p.min : ""}" placeholder="Ex.: 24"></div>
@@ -4609,7 +4614,7 @@ function folhaEstoque(id){
       </div>
       <div class="btns"><button class="bt bt-quieto" data-min="${esc(p.id)}">Salvar aviso e custo</button></div>
       <p class="nota">Chegando nessa quantidade, o item fica amarelo na tela de vendas e no estoque. Zerou, fica vermelho.</p>
-    </div>
+    </div>`}
     ${C.validos.some(e=>e.tipo==="entrada"&&e.prod===p.id)? `<div class="card"><h3>Entradas e ajustes</h3>
       ${C.validos.filter(e=>e.tipo==="entrada"&&e.prod===p.id).sort((a,b)=>b.ts-a.ts).map(e=>
         `<div class="item"><span class="cresce">${e.forma==="ajuste"? "Ajuste de contagem: "+(e.q>0?"+":"")+e.q+" un" : e.q+" un"+(e.q? " · "+fmt(e.total/e.q)+" cada" : "")}
@@ -6158,6 +6163,7 @@ document.addEventListener("click", async (e)=>{
     aviso(`<b>Entrada lançada</b>${q} × ${esc(p.n)} · ${fmt(q*custo)}`);
     return;
   }
+  if(papel()==="fornecedor" && (alvo("data-contagem") || alvo("data-min"))) return;
   if((el = alvo("data-contagem"))){
     const id = el.dataset.contagem, x = C.mapaEstoque.get(id); if(!x) return;
     const txt = String($("en-cont").value||"").replace(/\D/g,"");
@@ -6198,9 +6204,11 @@ document.addEventListener("click", async (e)=>{
         <datalist id="tc-lista">${nomes.map(n=>`<option value="${esc(n)}">`).join("")}</datalist>
         <div class="btns"><button class="bt bt-ok" data-acao="ap-cliente-ok" data-id="${esc(id)}">Tornar cliente</button>
           <button class="bt bt-quieto" data-fechar>Cancelar</button></div>`); return; }
-    if(op==="comanda"){ refAparelho(id).set({comanda:true, cliente:false, gerente:false, principal:false, local:""}, {merge:true}).catch(()=>{});
+    if(op==="comanda"){ refAparelho(id).set({comanda:true, cliente:false, fornecedor:false, gerente:false, principal:false, local:""}, {merge:true}).catch(()=>{});
       aviso("<b>"+nome+"</b>agora é a comanda fixa do bar"); return; }
-    if(op==="vender"){ refAparelho(id).set({comanda:false, cliente:false}, {merge:true}).catch(()=>{});
+    if(op==="fornecedor"){ refAparelho(id).set({fornecedor:true, comanda:false, cliente:false, gerente:false, principal:false}, {merge:true}).catch(()=>{});
+      aviso("<b>"+nome+"</b>agora é fornecedor: só vê e lança o estoque"); return; }
+    if(op==="vender"){ refAparelho(id).set({comanda:false, cliente:false, fornecedor:false}, {merge:true}).catch(()=>{});
       aviso("<b>"+nome+"</b>volta a vender normalmente"); return; }
     if(op==="local"){ refAparelho(id).set({local: (ap && ap.local==="mensal")? "" : "mensal"}, {merge:true}).catch(()=>{});
       aviso("<b>"+nome+"</b>"+((ap && ap.local==="mensal")? "volta a vender no evento" : "passa a vender no bar mensal")); return; }
@@ -6338,7 +6346,7 @@ document.addEventListener("click", async (e)=>{
       const nome = ($("tc-nome").value||"").trim().replace(/\s+/g," "); if(!nome){ aviso("<b>Digite o nome do cliente</b>"); return; }
       const sl = slug(nome); const pe = S.pessoas.find(x=>x.slug===sl) || (S.pessoas||[]).find(x=>slug(x.nome)===sl);
       const nm = pe? pe.nome : nome; if(!pe) salvarPessoa({slug:sl, nome:nm, fone:""});
-      refAparelho(el.dataset.id).set({cliente:true, cliSlug:sl, cliNome:nm, gerente:false, principal:false, comanda:false, local:""}, {merge:true}).catch(()=>{});
+      refAparelho(el.dataset.id).set({cliente:true, cliSlug:sl, cliNome:nm, gerente:false, principal:false, comanda:false, fornecedor:false, local:""}, {merge:true}).catch(()=>{});
       fechaFolha(); aviso("<b>Agora é cliente</b>conta de "+esc(nm), 4000); return; }
     if(a==="est-ordem"){ guardar("ordemEstoque", el.dataset.v); desenhar(); return; }
     if(a==="cmd-senha"){
