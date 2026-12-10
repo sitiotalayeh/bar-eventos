@@ -4140,6 +4140,8 @@ function telaComanda(){
         || `<p class="nota">Nenhum cliente cadastrado ainda.</p>`}</div>
       <div class="card"><h3>➕ Não achou o nome?</h3>
         <input class="campo" id="cmd-novo" placeholder="Nome completo" autocomplete="off">
+        <input class="campo" id="cmd-novo-fone" type="tel" inputmode="tel" placeholder="WhatsApp com DDD — (67) 99999-0000" style="margin-top:8px">
+        <p class="nota" style="margin:6px 2px 0">Com o WhatsApp dá para mandar a conta e cobrar depois.</p>
         <div class="btns"><button class="bt bt-quieto" data-acao="cmd-novo">Abrir conta e continuar</button></div></div>
       <p class="nota" style="text-align:center;margin:14px 0 4px">${esc(org().nome||"")} · ${esc(PRODUTO.nome)} · comanda fixa</p>`;
   }
@@ -6260,8 +6262,11 @@ document.addEventListener("click", async (e)=>{
     if(a==="cmd-sair"){ S.cmdLiberado = null; S.cmdCli = null; S.carrinho = {}; desenhar(); return; }
     if(a==="cmd-novo"){
       const nome = ($("cmd-novo").value||"").trim().replace(/\s+/g," "); if(!nome){ aviso("<b>Digite o nome</b>"); return; }
+      const fone = ($("cmd-novo-fone").value||"").trim(), dig = fone.replace(/\D/g,"");
+      if(dig && (dig.length<10 || dig.length>13)){ aviso("<b>Número incompleto</b>Com DDD são 11 dígitos", 3500); return; }
       const sl = slug(nome); const pe = S.pessoas.find(x=>x.slug===sl);
-      if(!pe) salvarPessoa({slug:sl, nome, fone:""});
+      if(!pe) salvarPessoa({slug:sl, nome, fone});
+      else if(fone && !pe.fone) salvarPessoa(Object.assign({}, pe, {fone}));
       S.cmdCli = {slug:sl, nome: pe? pe.nome : nome}; S.carrinho = {}; desenhar(); return;
     }
     if(a==="cmd-lancar"){
