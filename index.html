@@ -3406,6 +3406,12 @@ function salvarPessoa(c){
   if(!S.db){ guardar("local.pessoas", S.pessoas); return Promise.resolve(); }
   return gravarNuvem(S.db.collection("pessoas").doc(c.slug), doc);
 }
+/* conta de quem foi excluído do cadastro e não deve nada some das listas (continua nos totais) */
+function contaVisivel(c){
+  if(Math.abs(c.saldo||0)>0.004) return true;
+  if(!S.pessoas || !S.pessoas.length) return true;
+  return S.pessoas.some(p=>p.slug===c.slug);
+}
 function apagarPessoa(slugP){
   S.pessoas = S.pessoas.filter(p=>p.slug!==slugP);
   if(!S.db){ guardar("local.pessoas", S.pessoas); return Promise.resolve(); }
@@ -4460,7 +4466,7 @@ function prod(id){
 function telaContas(){
   const busca = slug(S.busca);
   const az = lembrar("ordemContas", "valor") === "az";
-  const lista = C.contas.filter(c=>!busca || slug(c.nome).includes(busca));
+  const lista = C.contas.filter(c=>contaVisivel(c) && (!busca || slug(c.nome).includes(busca)));
   if(az) lista.sort((a,b)=>a.nome.localeCompare(b.nome, "pt-BR", {sensitivity:"base"}));
   const devendo = lista.filter(c=>c.saldo>0.004), quites = lista.filter(c=>c.saldo<=0.004);
   const totalDev = C.contas.filter(c=>c.saldo>0.004);
@@ -4479,7 +4485,7 @@ function telaContas(){
     : `<div class="faixa">Procure o cliente para ver a conta dele e receber. O total do evento fica com o responsável.</div>`;
   return `${cardAvisos()}${topo}
     <div class="card">
-      <h3>📒 Contas do evento<span class="sub-h">${lista.length} de ${C.contas.length}</span></h3>
+      <h3>📒 Contas do evento<span class="sub-h">${lista.length} de ${C.contas.filter(contaVisivel).length}</span></h3>
       <input class="campo" id="in-busca" placeholder="🔍 Procurar cliente pelo nome..." value="${esc(S.busca)}" autocomplete="off">
       ${C.contas.length>1? `<div class="chips" style="margin:10px 0 0">
         <button class="chip" data-acao="ordem-valor" aria-pressed="${!az}">Maior dívida</button>
@@ -4909,7 +4915,7 @@ function folhaPix(valor, acao){
 function folhaCliente(total){
   const busca = slug(S.buscaCli||"");
   /* todos os nomes, com conta aberta ou só no cadastro, numa lista só em ordem alfabética */
-  const achados = C.contas.filter(c=>!busca || slug(c.nome).includes(busca));
+  const achados = C.contas.filter(c=>contaVisivel(c) && (!busca || slug(c.nome).includes(busca)));
   const jaTem = new Set(C.contas.map(c=>c.slug));
   const doCadastro = S.pessoas.filter(p=>!jaTem.has(p.slug) && (!busca || slug(p.nome).includes(busca)));
   const porNome = (a,b)=>String(a.nome||"").localeCompare(String(b.nome||""), "pt-BR", {sensitivity:"base"});
