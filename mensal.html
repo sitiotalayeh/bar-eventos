@@ -3972,6 +3972,8 @@ function pintarTopo(){
 }
 function pintarMenu(){
   const abas = papel()==="fornecedor"? [["estoque","📦","Estoque"]] : [["vender","🛒","Vender"]];
+  /* vendedor só confere: vê as contas e os lançamentos, sem receber nem editar */
+  if(!admin() && papel()!=="fornecedor") abas.push(["contas","📒","Contas"]);
   if(admin()) abas.push(["contas","📒","Fiado"], ["estoque","📦","Estoque"], ["caixa","📊","Relatórios"], ["ajustes","⚙️","Ajustes"]);
   if(!abas.some(a=>a[0]===S.aba)) S.aba = abas[0][0];
   const devendo = C.contas.filter(c=>c.saldo>0.004).length;
@@ -4542,7 +4544,7 @@ function telaContas(){
        ${totalDev.length? `<div class="card"><h3>📣 Cobrança</h3>
          <p class="nota">Abre um por um no WhatsApp, com a conta já escrita, e marca quem você já cobrou.</p>
          <div class="btns"><button class="bt bt-ok" data-acao="cobrar-todos">Cobrar os ${totalDev.length} devedores</button></div></div>`:""}`
-    : `<div class="faixa">Procure o cliente para ver a conta dele e receber. O total do mês fica com o responsável.</div>`;
+    : `<div class="faixa">Procure o cliente para <b>conferir</b> o saldo e o que já foi lançado (o mais recente aparece primeiro). Lançou em dobro? Avise o responsável para corrigir. O total do mês fica com o responsável.</div>`;
   return `${barraEvento()}${cardAvisos()}${topo}
     <div class="card">
       <h3>📒 Contas do mês<span class="sub-h">${lista.length} de ${C.contas.filter(contaVisivel).length}</span></h3>
@@ -5062,14 +5064,15 @@ function folhaConta(slugCli){
     <div class="placa larga g"><em>saldo</em><strong style="color:${c.saldo>0.004?"var(--vermelho)":"var(--verde)"}">R$ ${fmt(c.saldo)}</strong>
       <span>consumo ${fmt(c.deve)} · pago ${fmt(c.pagou)}</span></div>
     <div class="btns">
-      ${c.saldo>0.004? `<button class="bt bt-ok" data-receber="${esc(c.slug)}">Receber pagamento</button>`:""}
+      ${!admin()? `<p class="nota" style="margin:0">Só conferência. Para receber ou corrigir, chame o responsável.</p>` : ""}
+      ${!admin()? "" : `${c.saldo>0.004? `<button class="bt bt-ok" data-receber="${esc(c.slug)}">Receber pagamento</button>`:""}
       ${c.fone? `<a class="bt bt-ouro" href="${esc(linkWhats(c))}" target="_blank" rel="noopener">Enviar conta no WhatsApp</a>`
         : `<button class="bt bt-quieto" data-editar-cli="${esc(c.slug)}">Cadastrar telefone para enviar no WhatsApp</button>`}
       <button class="bt bt-quieto" data-pdf="${esc(c.slug)}">Baixar conta em PDF</button>
-      <button class="bt bt-quieto" data-editar-cli="${esc(c.slug)}">Nome / telefone</button>
+      <button class="bt bt-quieto" data-editar-cli="${esc(c.slug)}">Nome / telefone</button>`}
     </div>
-    <div class="card"><h3>Lançamentos</h3>
-      ${c.mov.map(m=>`<div class="item"><span class="cresce">
+    <div class="card"><h3>Lançamentos<span class="sub-h">mais recente primeiro</span></h3>
+      ${[...c.mov].sort((a,b)=>b.ts-a.ts).map(m=>`<div class="item"><span class="cresce">
         ${m.tipo==="pagamento"? "Pagamento em "+nomeForma(m.forma) : esc((m.itens||[]).map(i=>i.q+"× "+i.n).join(", "))}
         <span class="sub">${dataHora(m.ts)} · ${esc(m.posto||"—")}</span></span>
         <span class="val" style="color:${m.tipo==="pagamento"?"var(--verde)":"inherit"}">${m.tipo==="pagamento"?"−":"+"} ${fmt(m.total)}</span></div>`).join("")}
