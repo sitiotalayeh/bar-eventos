@@ -3604,6 +3604,9 @@ function assinarNuvem2(){
     if((S.cfg.ev||"") !== S.evId) entrarNoEvento(S.cfg.ev||"");
     pintarSinal(); desenhar();
   }, falha));
+  S.assinaturas.push(S.db.collection("cardapios").limit(50).onSnapshot((snap)=>{
+    S.cardapios = snap.docs.map(d=>Object.assign({id:d.id}, d.data())).sort((a,b)=>(b.ts||0)-(a.ts||0)); desenhar();
+  }, ()=>{}));
   S.assinaturas.push(S.db.collection("pessoas").limit(2000).onSnapshot((snap)=>{
     S.pessoas = snap.docs.map(d=>d.data()); desenhar();
   }, ()=>{}));
@@ -3807,7 +3810,8 @@ async function enviarLocaisParaNuvem(){
   const evs = locaisParaEnviar(); if(!S.db || !evs.length) return;
   for(const ev of evs){
     const corpo = Object.assign({}, ev); delete corpo.id;
-    gravarNuvem(S.db.collection("eventos").doc(ev.id), corpo);
+    let jaTem = false; try{ jaTem = (await S.db.collection("eventos").doc(ev.id).get()).exists; }catch(x){}
+    if(!jaTem) gravarNuvem(S.db.collection("eventos").doc(ev.id), corpo);
     const blocos = lembrar("local."+ev.id+".blocos", {});
     for(const [id,b] of Object.entries(blocos)) gravarNuvem(S.db.collection("lanc").doc(id), Object.assign({ts:Date.now()}, b, {ev:ev.id}));
     for(const c of lembrar("local."+ev.id+".clientes", [])) gravarNuvem(S.db.collection("clientes").doc(ev.id+"__"+c.slug), Object.assign({}, c, {ev:ev.id}));
@@ -3840,6 +3844,7 @@ function iniciarLocal(){
   S.cfg = lembrar("local.cfg", {ev:""});
   S.eventos = lembrar("local.eventos", []);
   S.pessoas = lembrar("local.pessoas", []);
+  S.cardapios = lembrar("local.cardapios", []) || [];
   entrarNoEvento(S.cfg.ev || (S.eventos[0]&&S.eventos[0].id) || "");
   pintarSinal(); desenhar();
 }
@@ -4760,6 +4765,7 @@ function telaAjustes(){
     const ordemCats = CATS.concat([...new Set(prods.map(p=>p.c))].filter(c=>!CATS.includes(c)));
     const grupos = ordemCats.map(c=>({c, itens:prods.filter(p=>p.c===c)})).filter(g=>g.itens.length);
     return voltar + `<div class="card"><h3>Produtos<span class="sub-h">${prods.length} produto(s)</span></h3>
+      <div class="faixa" style="margin:0 0 10px">Cardápio de <b>${esc(ev.nome||"")}</b>${ev.editadoEm? ` · última alteração ${dataHora(ev.editadoEm)}${ev.editadoPor? " por "+esc(ev.editadoPor):""}`:""}</div>
       <p class="nota">Tudo o que se vende fica aqui. Todo produto cadastrado também pode ser impresso como ficha para recorte, no card <b>Impressos</b> logo abaixo. Toque no nome ou no valor para alterar, ▲▼ para ordenar, ● para esconder da venda sem apagar.</p>
       <div class="campos" style="margin-top:12px">
         <input class="campo" id="pr-nome" placeholder="Nome do produto">
@@ -4773,6 +4779,7 @@ function telaAjustes(){
         ${g.itens.map(p=>linha(p, g.itens)).join("")}</div>`).join("") || `<p class="nota" style="margin-top:10px">Nenhum produto cadastrado.</p>`}
       <div class="btns" style="margin-top:14px"><button class="bt bt-quieto" data-acao="cardapio-padrao">Restaurar cardápio padrão</button></div>
     </div>
+    ${cardCardapioSalvo(ev)}
 
     <div class="card"><h3>🖨 Impressos do evento</h3>
       <p class="nota">PDFs prontos para imprimir, com as logos, os produtos e os valores deste evento. Nas fichas, você escolhe quantas de cada produto.</p>
@@ -5095,6 +5102,7 @@ function fecharVenda(forma, cliSlug, cliNome){
   aviso(`<b>Venda registrada</b>R$ ${fmt(total)} · ${nomeForma(forma)}${cliNome? " · "+esc(cliNome):""}`);
 }
 async function salvarEventoDoc(ev){
+  ev.editadoEm = Date.now(); ev.editadoPor = S.posto||"";
   S.evento = ev;
   const i = S.eventos.findIndex(e=>e.id===ev.id);
   if(i>=0) S.eventos[i] = ev; else S.eventos.unshift(ev);
@@ -5108,7 +5116,7 @@ async function definirEventoAtual(id){
   salvarCfg(); entrarNoEvento(id);
 }
 async function criarEvento(dados){
-  const base = S.evento ? JSON.parse(JSON.stringify(S.evento.produtos||[])) : cardapioPadrao();
+  const base = (S.evento && (S.evento.produtos||[]).length) ? JSON.parse(JSON.stringify(S.evento.produtos)) : cardapioBase();
   const ev = {id: (slug(dados.nome)||"evento").slice(0,30)+"-"+Math.random().toString(36).slice(2,6),
     nome:dados.nome, ini:dados.ini, fim:dados.fim, pix:dados.pix, pixNome:dados.pixNome,
     produtos:base, fichasPrimeiro:(S.evento&&S.evento.fichasPrimeiro)||false, criadoEm:Date.now()};
@@ -5116,6 +5124,45 @@ async function criarEvento(dados){
   catch(e){ falhaGrave(e); await salvarEventoDoc(ev); await definirEventoAtual(ev.id); }
   S.aba = "vender"; fechaFolha(); desenhar();
   aviso(`<b>Evento aberto</b>${esc(ev.nome)} — caixa zerado`);
+}
+/* ═══════════ cardápio salvo (cópia de segurança dos produtos e fichas) ═══════════ */
+const cardapioBase = ()=>{ const s = (S.cardapios||[])[0]; return (s && (s.produtos||[]).length)? JSON.parse(JSON.stringify(s.produtos)) : cardapioPadrao(); };
+function salvarCardapioAtual(nome){
+  const ev = S.evento; if(!ev) return null;
+  const prods = JSON.parse(JSON.stringify(ev.produtos||[]));
+  const doc = {id:"c"+novoId(), nome: nome || ("Cardápio de "+dataHora(Date.now())), ts:Date.now(), por:S.posto||"",
+    origem:ev.nome||"", produtos:prods, fichasPrimeiro:!!ev.fichasPrimeiro};
+  const lista = [doc].concat(S.cardapios||[]);
+  const sobra = lista.slice(15); S.cardapios = lista.slice(0,15);
+  if(!S.db){ guardar("local.cardapios", S.cardapios); return doc; }
+  const corpo = Object.assign({}, doc); delete corpo.id;
+  gravarNuvem(S.db.collection("cardapios").doc(doc.id), corpo);
+  sobra.forEach(x=>gravarNuvem(S.db.collection("cardapios").doc(x.id), null));
+  return doc;
+}
+async function restaurarCardapio(id){
+  const s = (S.cardapios||[]).find(x=>x.id===id); if(!s || !S.evento) return;
+  const ev = JSON.parse(JSON.stringify(S.evento));
+  ev.produtos = JSON.parse(JSON.stringify(s.produtos||[])); ev.fichasPrimeiro = !!s.fichasPrimeiro;
+  await salvarEventoDoc(ev);
+}
+function apagarCardapio(id){
+  S.cardapios = (S.cardapios||[]).filter(x=>x.id!==id);
+  if(!S.db){ guardar("local.cardapios", S.cardapios); return; }
+  gravarNuvem(S.db.collection("cardapios").doc(id), null);
+}
+function cardCardapioSalvo(ev){
+  const l = S.cardapios||[];
+  const ativos = (x)=>(x.produtos||[]).filter(p=>p.ativo!==false).length;
+  return `<div class="card"><h3>💾 Cardápio salvo<span class="sub-h">${l.length}</span></h3>
+    <p class="nota">Guarda uma cópia dos produtos, valores e fichas como estão agora (inclusive os escondidos). Se algo mudar sem querer, toque em <b>Voltar para este</b>. Um mês ou evento novo começa pelo último cardápio salvo.</p>
+    <div class="campos" style="margin-top:10px"><input class="campo" id="cs-nome" placeholder="Nome (opcional) — ex.: Cardápio Dezembro"></div>
+    <div class="btns"><button class="bt bt-ouro" data-acao="cardapio-salvar">Salvar cardápio atual</button></div>
+    ${l.map(x=>`<div class="item" style="gap:8px;align-items:center"><span class="cresce">${esc(x.nome||"Cardápio")}
+      <span class="sub">${dataHora(x.ts)}${x.por? " · "+esc(x.por):""} · ${(x.produtos||[]).length} produto(s), ${ativos(x)} na venda</span></span>
+      <button class="bt bt-quieto bt-mini" style="width:auto;padding:0 10px" data-cs-volta="${esc(x.id)}">Voltar para este</button>
+      <button class="bt bt-quieto bt-mini" data-cs-apaga="${esc(x.id)}" aria-label="Apagar">✕</button></div>`).join("")}
+  </div>`;
 }
 function mexerProduto(id, fn){
   const ev = JSON.parse(JSON.stringify(S.evento));
@@ -6133,6 +6180,15 @@ document.addEventListener("click", async (e)=>{
   if((el = alvo("data-sobe"))){ moverProduto(el.dataset.sobe, -1); return; }
   if((el = alvo("data-desce"))){ moverProduto(el.dataset.desce, 1); return; }
   if((el = alvo("data-liga"))){ mexerProduto(el.dataset.liga, (p)=>{ p.ativo = p.ativo===false; }); return; }
+  if((el = alvo("data-cs-volta"))){
+    const s = (S.cardapios||[]).find(x=>x.id===el.dataset.csVolta); if(!s) return;
+    confirmar("Voltar cardápio", `Trocar os produtos de <b>${esc((S.evento&&S.evento.nome)||"")}</b> pelo cardápio salvo <b>${esc(s.nome||"")}</b> (${(s.produtos||[]).length} produtos)? As vendas já registradas não mudam.`,
+      "Voltar para este", "csvolta:"+s.id); return;
+  }
+  if((el = alvo("data-cs-apaga"))){
+    const s = (S.cardapios||[]).find(x=>x.id===el.dataset.csApaga); if(!s) return;
+    confirmar("Apagar cardápio salvo", `Apagar a cópia <b>${esc(s.nome||"")}</b>? O cardápio em uso não muda.`, "Apagar", "csapaga:"+s.id, true); return;
+  }
   if((el = alvo("data-tira"))){
     const p = (S.evento.produtos||[]).find(x=>x.id===el.dataset.tira);
     confirmar("Remover do cardápio", `Remover <b>${esc(p.n)}</b>? As vendas já registradas continuam no histórico.`,
@@ -6197,6 +6253,8 @@ document.addEventListener("click", async (e)=>{
       fechaFolha(); aviso("<b>Acesso retirado</b>"+esc(cv.quem||cv.nome)); desenhar(); return;
     }
     if(tipo==="cancelar"){ lancar({tipo:"cancelamento", alvo:valor, total:0}); aviso("<b>Lançamento cancelado</b>"); }
+    if(tipo==="csvolta"){ await restaurarCardapio(valor); fechaFolha(); desenhar(); aviso("<b>Cardápio de volta</b>como estava salvo", 3500); return; }
+    if(tipo==="csapaga"){ apagarCardapio(valor); }
     if(tipo==="tira"){ const ev = JSON.parse(JSON.stringify(S.evento));
       ev.produtos = (ev.produtos||[]).filter(x=>x.id!==valor); await salvarEventoDoc(ev); }
     if(tipo==="padrao"){ const ev = JSON.parse(JSON.stringify(S.evento));
@@ -6429,6 +6487,8 @@ document.addEventListener("click", async (e)=>{
       return;
     }
     if(a==="secao"){ S.secao = el.dataset.secao||""; desenhar(); try{ window.scrollTo(0,0); }catch(e){} return; }
+    if(a==="cardapio-salvar"){ const d = salvarCardapioAtual((($("cs-nome")||{}).value||"").trim());
+      desenhar(); if(d) aviso("<b>Cardápio salvo</b>"+(d.produtos||[]).length+" produto(s)", 3000); return; }
     if(a==="pdf-cardapio"){ pdfCardapio(); return; }
     if(a==="comandas-escolher"){
       const n = produtosAtivos().length;
