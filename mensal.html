@@ -3216,7 +3216,7 @@ const FORMAS = [
 /* formas que entram no caixa na hora (tudo menos fiado); "cartao" é das vendas antigas */
 const A_VISTA = ["dinheiro","pix","debito","credito","cartao"];
 const nomeForma = (id)=>({dinheiro:"Dinheiro",pix:"PIX",debito:"Débito",credito:"Crédito",
-  cartao:"Cartão",fiado:"Fiado",compra:"Compra",transporte:"Transferido"})[id] || id || "—";
+  cartao:"Cartão",fiado:"Fiado",operacional:"Operacional",compra:"Compra",transporte:"Transferido"})[id] || id || "—";
 
 const CARDAPIO = [
   {n:"Cerveja (lata)", p:8, c:"Bebidas"},
@@ -3454,6 +3454,22 @@ function usarPessoa(slugP){
 
 /* ═══════════ cálculo ═══════════ */
 const C = {validos:[], cancelados:new Set(), contas:[], resumo:null};
+/* vendas por hora separadas por dia (o pico de um dia não é o do outro) */
+function horasPorDia(){
+  const SEM = ["dom","seg","ter","qua","qui","sex","sáb"];
+  const dias = new Map();
+  C.validos.filter(e=>e.tipo==="venda").forEach(e=>{
+    const d = new Date(e.ts);
+    const k = d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+    if(!dias.has(k)) dias.set(k, {k, nome: String(d.getDate()).padStart(2,"0")+"/"+String(d.getMonth()+1).padStart(2,"0")+" ("+SEM[d.getDay()]+")", total:0, horas:new Map()});
+    const x = dias.get(k); x.total += e.total; x.horas.set(d.getHours(), (x.horas.get(d.getHours())||0) + e.total);
+  });
+  return [...dias.values()].sort((a,b)=>a.k.localeCompare(b.k)).map(x=>{
+    const horas = [...x.horas.entries()].sort((a,b)=>a[0]-b[0]);
+    const pico = horas.reduce((a,b)=>b[1]>a[1]?b:a, [0,0]);
+    return {nome:x.nome, total:x.total, horas, pico};
+  });
+}
 function recalcular(){
   const todos = [];
   Object.values(S.blocos).forEach(b=>{ if(b.ev===S.evId) (b.itens||[]).forEach(x=>todos.push(x)); });
@@ -3486,6 +3502,7 @@ function recalcular(){
   const porNome = new Map(); produtos.forEach(p=>porNome.set(slug(p.n), p.id));
   const chave = (i)=> (i.id && produtos.some(p=>p.id===i.id)) ? i.id : (porNome.get(slug(i.n)) || null);
   const entrou = new Map(), vendeu = new Map(), gastoCompra = new Map(), mexeu = new Set(), ajustes = new Map();
+  let operacional = 0;
   let nVendas = 0, totalRec = 0, receitaComCusto = 0, custoVendido = 0, receitaItens = 0;
   validos.forEach(e=>{
     if(e.tipo==="entrada"){
@@ -3506,6 +3523,8 @@ function recalcular(){
         if(p && p.custo>0){ receitaComCusto += i.p*i.q; custoVendido += p.custo*i.q; }
       });
       const p = porPosto.get(e.posto||"—") || {t:0,n:0}; p.t += e.total; p.n++; porPosto.set(e.posto||"—", p);
+    } else if(e.tipo==="pagamento" && e.forma==="operacional"){
+      operacional += e.total;
     } else if(e.tipo==="pagamento" && e.forma!=="transporte"){
       receb[e.forma] = (receb[e.forma]||0) + e.total; totalRec += e.total;
       const p = porPosto.get(e.posto||"—") || {t:0,n:0}; p.t += e.total; porPosto.set(e.posto||"—", p);
@@ -3533,7 +3552,7 @@ function recalcular(){
   const gastoTotal = C.estoque.reduce((s,x)=>s+x.gasto, 0);
   const semCusto = receitaItens - receitaComCusto;
 
-  C.resumo = {vend, receb, totalRec, aberto, credito, vendido, caixa, nVendas,
+  C.resumo = {operacional, vend, receb, totalRec, aberto, credito, vendido, caixa, nVendas,
     receitaItens, receitaComCusto, custoVendido, lucro: receitaComCusto-custoVendido,
     valorEstoque, gastoTotal, semCusto,
     porItem:[...porItem.entries()].sort((a,b)=>b[1].t-a[1].t),
@@ -4660,13 +4679,16 @@ function telaCaixa(){
       <div class="placa"><em>lucro bruto</em><strong class="${r.lucro>=0?"verde":"vermelho"}">R$ ${fmt(r.lucro)}</strong>
         <span>${r.receitaComCusto>0? (r.lucro/r.receitaComCusto*100).toFixed(0)+"% de margem" : "cadastre os custos"}</span></div>
     </div>
-    <div class="faixa" style="margin-top:12px"><b>Conferência:</b> ${fmt(r.vendido)} vendidos = ${fmt(r.caixa)} recebidos + ${fmt(r.aberto)} em aberto${r.credito>0.004? " − "+fmt(r.credito)+" de crédito":""}.</div>
+    <div class="faixa" style="margin-top:12px"><b>Conferência:</b> ${fmt(r.vendido)} vendidos = ${fmt(r.caixa)} recebidos${r.operacional>0.004? " + "+fmt(r.operacional)+" operacional":""} + ${fmt(r.aberto)} em aberto${r.credito>0.004? " − "+fmt(r.credito)+" de crédito":""}.</div>
     <div class="card"><h3>💳 Entradas por forma</h3>
       ${A_VISTA.filter(f=>(r.vend[f]||0)+(r.receb[f]||0) > 0.004 || ["dinheiro","pix","debito","credito"].includes(f))
         .map(forma).join("")}
       <div class="item"><span class="pill fiado">Fiado</span><span class="cresce">
         <span class="sub" style="margin:0">lançado no fiado · ${fmt(r.totalRec)} já recebido</span></span>
         <span class="val">R$ ${fmt(r.vend.fiado)}</span></div>
+      ${r.operacional>0.004? `<div class="item"><span class="pill" style="background:#6b6b6b;color:#fff">Operacional</span><span class="cresce">
+        <span class="sub" style="margin:0">consumo da equipe · baixado sem cobrança, fora do caixa</span></span>
+        <span class="val">R$ ${fmt(r.operacional)}</span></div>`:""}
     </div>
     <div class="card"><h3>🏪 Por posto de venda</h3>
       ${r.porPosto.length? r.porPosto.map(([p,d])=>`<div class="item"><span class="cresce">${esc(p)}
@@ -4696,7 +4718,13 @@ function telaCaixa(){
           <span class="barra-perc"><i style="width:${Math.round(d.t/maior*100)}%"></i></span></span>
           <span class="val">R$ ${fmt(d.t)}</span></div>`).join("") : `<p class="nota">Nada lançado ainda.</p>`}
       </div>
-      <div class="card"><h3>🕒 Movimento por hora</h3>
+      ${(()=>{ const ds = horasPorDia(); if(ds.length<2) return ""; const topo = ds.reduce((m,d)=>Math.max(m, d.pico[1]),1);
+        return ds.map(d=>`<div class="card"><h3>🕒 ${esc(d.nome)}<span class="sub-h">R$ ${fmt(d.total)}</span></h3>
+          ${d.horas.map(([hh,t])=>`<div class="item"><span class="cresce">${String(hh).padStart(2,"0")}h
+            <span class="barra-perc"><i style="width:${Math.round(t/topo*100)}%"></i></span></span>
+            <span class="val">R$ ${fmt(t)}</span></div>`).join("")}
+          <p class="nota">Pico do dia: <b>${String(d.pico[0]).padStart(2,"0")}h</b> (R$ ${fmt(d.pico[1])}).</p></div>`).join(""); })()}
+      <div class="card"><h3>🕒 Movimento por hora${horasPorDia().length>1? `<span class="sub-h">todos os dias somados</span>`:""}</h3>
         ${horas.length? horas.map(([hh,t])=>`<div class="item"><span class="cresce">${String(hh).padStart(2,"0")}h
           <span class="barra-perc"><i style="width:${Math.round(t/pico*100)}%"></i></span></span>
           <span class="val">R$ ${fmt(t)}</span></div>`).join("") : `<p class="nota">Nada lançado ainda.</p>`}
@@ -5081,7 +5109,7 @@ function folhaConta(slugCli){
     </div>
     <div class="card"><h3>Lançamentos<span class="sub-h">mais recente primeiro</span></h3>
       ${[...c.mov].sort((a,b)=>b.ts-a.ts).map(m=>`<div class="item"><span class="cresce">
-        ${m.tipo==="pagamento"? "Pagamento em "+nomeForma(m.forma) : esc((m.itens||[]).map(i=>i.q+"× "+i.n).join(", "))}
+        ${m.tipo==="pagamento"? (m.forma==="operacional"? "Baixa operacional (equipe)" : "Pagamento em "+nomeForma(m.forma)) : esc((m.itens||[]).map(i=>i.q+"× "+i.n).join(", "))}
         <span class="sub">${dataHora(m.ts)} · ${esc(m.posto||"—")}</span></span>
         <span class="val" style="color:${m.tipo==="pagamento"?"var(--verde)":"inherit"}">${m.tipo==="pagamento"?"−":"+"} ${fmt(m.total)}</span></div>`).join("")}
     </div>`);
@@ -5098,7 +5126,9 @@ function folhaReceber(slugCli, valor){
       <button class="bt bt-quieto bt-mini" data-valor-metade="${esc(c.slug)}">Metade</button>
     </div>
     <div class="formas">${FORMAS.filter(f=>f.id!=="fiado").map(f=>
-      `<button class="forma" data-pagou="${f.id}" data-cli="${esc(c.slug)}" data-v="${v}" style="background:${f.cor}">${f.nome}</button>`).join("")}</div>`);
+      `<button class="forma" data-pagou="${f.id}" data-cli="${esc(c.slug)}" data-v="${v}" style="background:${f.cor}">${f.nome}</button>`).join("")}</div>
+    <button class="bt bt-quieto" style="margin-top:10px" data-operacional="${esc(c.slug)}" data-v="${v}">🛠 Baixa operacional · equipe, sem cobrança</button>
+    <p class="nota" style="margin-top:6px">Use para consumo da equipe que trabalha no evento: zera a conta sem entrar no caixa nem nas formas de pagamento.</p>`);
 }
 function folhaTeclado(titulo, inicial, acao, pedeTexto){
   S.tecla = {txt: inicial? String(Math.round(inicial*100)) : "", acao, desc:""};
@@ -5812,7 +5842,8 @@ async function pdfRelatorio(tipo){
     doc.setFontSize(9);
     doc.text("Vendido no fiado: "+fmt(r.vend.fiado)+"  ·  já recebido: "+fmt(r.totalRec)
       +"  ·  "+r.nVendas+" venda(s)", M, y); y += 5;
-    doc.text("Conferência: "+fmt(r.vendido)+" vendidos = "+fmt(r.caixa)+" recebidos + "+fmt(r.aberto)+" em aberto"
+    if(r.operacional>0.004){ doc.text("Operacional (consumo da equipe, sem cobrança, fora do caixa): "+fmt(r.operacional), M, y); y += 5; }
+    doc.text("Conferência: "+fmt(r.vendido)+" vendidos = "+fmt(r.caixa)+" recebidos"+(r.operacional>0.004? " + "+fmt(r.operacional)+" operacional":"")+" + "+fmt(r.aberto)+" em aberto"
       + (r.credito>0.004? " − "+fmt(r.credito)+" de crédito" : "")+".", M, y, {maxWidth:L-M}); y += 7;
     if(r.porPosto.length){
       secao("Por posto de venda");
@@ -5839,8 +5870,20 @@ async function pdfRelatorio(tipo){
     C.validos.filter(e=>e.tipo==="venda").forEach(e=>{
       const k = new Date(e.ts).getHours(); porHora.set(k, (porHora.get(k)||0)+e.total); });
     const horas = [...porHora.entries()].sort((a,b)=>a[0]-b[0]);
+    const dsPdf = horasPorDia();
+    if(dsPdf.length>1){
+      const topo = dsPdf.reduce((m,d)=>Math.max(m, d.pico[1]),1);
+      dsPdf.forEach(d=>{
+        secao("Movimento por hora · "+d.nome+" · R$ "+fmt(d.total));
+        d.horas.forEach(([hh,t])=>{ quebra();
+          doc.text(String(hh).padStart(2,"0")+"h", M, y);
+          doc.setFillColor(176,125,22); doc.rect(M+14, y-3, Math.max((t/topo)*95,.6), 3, "F");
+          dir(fmt(t), y); y += 5.4; });
+        quebra(); doc.text("Pico do dia: "+String(d.pico[0]).padStart(2,"0")+"h (R$ "+fmt(d.pico[1])+")", M, y); y += 7;
+      });
+    }
     if(horas.length){
-      secao("Movimento por hora");
+      secao(dsPdf.length>1? "Movimento por hora · todos os dias somados" : "Movimento por hora");
       const pico = horas.reduce((m,x)=>Math.max(m,x[1]),1);
       horas.forEach(([hh,t])=>{ quebra();
         doc.text(String(hh).padStart(2,"0")+"h", M, y);
@@ -5982,7 +6025,8 @@ ${(logoEvento()||logoOrg())? `<div style="display:flex;justify-content:space-bet
   .map(linhaForma).join("")}
 <tr class="tot"><td>EM CAIXA</td><td class="r">${fmt(A_VISTA.reduce((s,f)=>s+(r.vend[f]||0),0))}</td>
 <td class="r">${fmt(r.totalRec)}</td><td class="r">${fmt(r.caixa)}</td></tr></tbody></table>
-<div class="conf"><b>Conferência:</b> ${fmt(r.vendido)} vendidos = ${fmt(r.caixa)} recebidos + ${fmt(r.aberto)} em aberto${r.credito>0.004? " − "+fmt(r.credito)+" de crédito":""}.
+${r.operacional>0.004? `<p style="font-size:11px;margin:6px 0 0"><b>Operacional</b> (consumo da equipe, sem cobrança, fora do caixa): R$ ${fmt(r.operacional)}</p>`:""}
+<div class="conf"><b>Conferência:</b> ${fmt(r.vendido)} vendidos = ${fmt(r.caixa)} recebidos${r.operacional>0.004? " + "+fmt(r.operacional)+" operacional":""} + ${fmt(r.aberto)} em aberto${r.credito>0.004? " − "+fmt(r.credito)+" de crédito":""}.
 <br>Vendido no fiado: ${fmt(r.vend.fiado)} · já pago: ${fmt(r.totalRec)} · ${r.nVendas} venda(s).</div>
 <h2>Vendas por item</h2>
 <table><thead><tr><th>Item</th><th class="r">Qtd</th><th class="r">Total</th></tr></thead><tbody>
@@ -6087,6 +6131,11 @@ document.addEventListener("click", async (e)=>{
         aviso(`<b>Pagamento recebido</b>R$ ${fmt(v)} de ${esc(c.nome)}`); }
       fechaFolha(); }
     return;
+  }
+  if((el = alvo("data-operacional"))){
+    const c = C.contas.find(x=>x.slug===el.dataset.operacional); const v = parseFloat(el.dataset.v)||0; if(!c || !(v>0)) return;
+    confirmar("Baixa operacional", `Dar baixa de <b>R$ ${fmt(v)}</b> na conta de <b>${esc(c.nome)}</b> como <b>operacional</b> (consumo da equipe, não será cobrado)?<br><br>Não entra no caixa: aparece separado nos relatórios.`,
+      "Dar baixa operacional", "operac:"+c.slug+"|"+v); return;
   }
   if((el = alvo("data-pagou"))){
     const c = C.contas.find(x=>x.slug===el.dataset.cli);
@@ -6325,6 +6374,9 @@ document.addEventListener("click", async (e)=>{
     if(tipo==="cancelar"){ lancar({tipo:"cancelamento", alvo:valor, total:0}); aviso("<b>Lançamento cancelado</b>"); }
     if(tipo==="csvolta"){ await restaurarCardapio(valor); fechaFolha(); desenhar(); aviso("<b>Cardápio de volta</b>como estava salvo", 3500); return; }
     if(tipo==="csapaga"){ apagarCardapio(valor); }
+    if(tipo==="operac"){ const [s, vv] = valor.split("|"); const c = C.contas.find(x=>x.slug===s); const v = parseFloat(vv)||0;
+      if(c && v>0){ lancar({tipo:"pagamento", total:v, forma:"operacional", cli:c.slug, cliNome:c.nome, itens:[]});
+        aviso(`<b>Baixa operacional</b>R$ ${fmt(v)} · ${esc(c.nome)}`, 3500); } }
     if(tipo==="tira"){ const ev = JSON.parse(JSON.stringify(S.evento));
       ev.produtos = (ev.produtos||[]).filter(x=>x.id!==valor); await salvarEventoDoc(ev); }
     if(tipo==="padrao"){ const ev = JSON.parse(JSON.stringify(S.evento));
