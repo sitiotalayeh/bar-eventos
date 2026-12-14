@@ -3365,7 +3365,7 @@ function abrirBloco(){
     S.meuBloco = {ev:S.evId, dev:S.dev, k:ctxAparelho(), posto:S.posto, n:(maior? maior.n+1 : 1), itens:[]};
   }
 }
-const VERSAO_APP = "14/12 14:23";
+const VERSAO_APP = "14/12 17:00";
 function ctxAparelho(){ if(!S.ctx){ S.ctx = lembrar("ctx", "") || ""; if(!S.ctx){ S.ctx = Math.random().toString(36).slice(2,7); guardar("ctx", S.ctx); } } return S.ctx; }
 function cardConferir(){
   const r = C.resumo||{}, abertas = (C.contas||[]).filter(c=>c.saldo>0.004).length;
@@ -3375,6 +3375,8 @@ function cardConferir(){
       <b>${(C.validos||[]).length}</b> lançamento(s) · vendido <b>${fmt(r.vendido||0)}</b><br>
       recebido <b>${fmt((r.caixa||0))}</b> · fiado em aberto <b>${fmt(r.aberto||0)}</b> em <b>${abertas}</b> conta(s)<br>
       ${S.naoEnviados>0? `<b style="color:var(--vermelho)">⚠ ${S.naoEnviados} lançamento(s) deste aparelho ainda não chegaram no servidor</b>` : "✓ tudo deste aparelho está no servidor"}<br>
+      cadastro: <b>${(S.pessoas||[]).length}</b> cliente(s), <b>${(S.pessoas||[]).filter(x=>x.fone).length}</b> com telefone · <b>${(S.aparelhos||[]).filter(a=>!a.removido).length}</b> aparelho(s)<br>
+      ${S.semServidor? `<b style="color:var(--vermelho)">⚠ sem resposta do servidor agora</b>` : S.ultimoServidor? "servidor respondeu "+haQuanto(S.ultimoServidor) : "aguardando o servidor…"}${S.filaPresa? ` · <b style="color:var(--vermelho)">há alterações esperando envio</b>`:""}${(S.pendProd||[]).length? ` · <b style="color:var(--vermelho)">${S.pendProd.length} alteração(ões) de cardápio por enviar</b>`:""}<br>
       <span class="sub">versão ${VERSAO_APP}</span></div>
     <div class="btns"><button class="bt bt-ouro" data-acao="conferir-nuvem">Conferir com o servidor</button></div>
     ${S.confRes? `<div style="margin-top:10px">${S.confRes}</div>`:""}
@@ -3383,6 +3385,7 @@ function cardConferir(){
 async function conferirNuvem(){
   S.confRes = `<p class="nota">Consultando o servidor…</p>`; desenhar();
   try{
+    S.reconEm = 0; await reconectar(); await pulsoServidor(true);
     const snap = await S.db.collection("lanc").where("ev","==",S.evId).get({source:"server"});
     const srv = {}; snap.docs.forEach(d=>{ srv[d.id] = d.data(); });
     const idsSrv = new Set(); let nSrv = 0;
@@ -3436,23 +3439,26 @@ function gravarBloco(){
     {ev:b.ev, dev:b.dev, k:b.k||ctxAparelho(), posto:b.posto, n:b.n, itens:b.itens, ts:Date.now()});
 }
 function salvarCliente(c){
-  const doc = {ev:S.evId, slug:c.slug, nome:c.nome, fone:c.fone||"", ts:Date.now()};
   const i = S.clientes.findIndex(x=>x.slug===c.slug);
+  const tinha = i>=0? (S.clientes[i].fone||"") : "";
+  const doc = {ev:S.evId, slug:c.slug, nome:c.nome, fone: c.fone || (c.limpaFone? "" : tinha), ts:Date.now()};
   if(i>=0) S.clientes[i] = doc; else S.clientes.push(doc);
   salvarPessoa(c);
   if(!S.db){ guardar("local."+S.evId+".clientes", S.clientes); return Promise.resolve(); }
-  return gravarNuvem(S.db.collection("clientes").doc(S.evId+"__"+c.slug), doc);
+  const envio = Object.assign({}, doc); if(!c.fone && !c.limpaFone) delete envio.fone;
+  return gravarNuvem(S.db.collection("clientes").doc(S.evId+"__"+c.slug), envio, true);
 }
 /* cadastro geral, válido em todos os eventos */
 function salvarPessoa(c){
   const atual = S.pessoas.find(p=>p.slug===c.slug) || {};
   const doc = {slug:c.slug, nome:c.nome || atual.nome || c.slug,
-    fone: (c.fone!==undefined && c.fone!=="") ? c.fone : (atual.fone||""),
+    fone: (c.fone!==undefined && c.fone!=="") ? c.fone : (c.limpaFone? "" : (atual.fone||"")),
     ultimoEvento: (S.evento&&S.evento.nome) || atual.ultimoEvento || "", ts:Date.now()};
   const i = S.pessoas.findIndex(p=>p.slug===c.slug);
   if(i>=0) S.pessoas[i] = doc; else S.pessoas.push(doc);
   if(!S.db){ guardar("local.pessoas", S.pessoas); return Promise.resolve(); }
-  return gravarNuvem(S.db.collection("pessoas").doc(c.slug), doc);
+  const envio = Object.assign({}, doc); if(!c.fone && !c.limpaFone) delete envio.fone;
+  return gravarNuvem(S.db.collection("pessoas").doc(c.slug), envio, true);
 }
 /* conta de quem foi excluído do cadastro e não deve nada some das listas (continua nos totais) */
 function contaVisivel(c){
@@ -3585,11 +3591,102 @@ function salvarCfg(){
   return gravarNuvem({set:(d)=>ref.set(d, {merge:true}), delete:()=>ref.delete()}, S.cfg);
 }
 function semVazios(o){ try{ return JSON.parse(JSON.stringify(o)); }catch(e){ return o; } }
-function gravarNuvem(ref, dados){
+function fsNuvem(){ try{ return firebase.firestore(); }catch(e){ return null; } }
+/* fila de envio de verdade (inclui o que ficou guardado de antes de fechar o app) */
+function vigiarFila(){
+  const fs = fsNuvem(); if(!S.db || !fs || typeof fs.waitForPendingWrites!=="function" || S.filaVig) return;
+  S.filaVig = true;
+  const t = setTimeout(()=>{ S.filaPresa = true; pintarSinal(); }, 6000);
+  fs.waitForPendingWrites().then(()=>{ clearTimeout(t); S.filaVig = false; S.filaPresa = false; pintarSinal(); if(S.pendentes>0) vigiarFila(); })
+    .catch(()=>{ clearTimeout(t); S.filaVig = false; });
+}
+function reconectar(){
+  const fs = fsNuvem(); if(!S.db || !fs || typeof fs.disableNetwork!=="function") return Promise.resolve();
+  if(Date.now()-(S.reconEm||0) < 20000) return Promise.resolve(); S.reconEm = Date.now();
+  return fs.disableNetwork().then(()=>fs.enableNetwork()).catch(()=>{});
+}
+/* pergunta ao servidor se a ligação está viva: só assim o selo diz "sincronizado" */
+function pulsoServidor(forcar){
+  if(!S.db || !S.raiz || (document.hidden && !forcar) || S.pulsando) return Promise.resolve(false);
+  S.pulsando = true;
+  const limite = new Promise((_,rej)=>setTimeout(()=>rej({code:"demorou"}), 12000));
+  return Promise.race([S.raiz.get({source:"server"}), limite]).then(()=>{
+    S.pulsando = false; S.ultimoServidor = Date.now(); S.semServidor = false; pintarSinal(); vigiarFila(); enviarPendProd(); return true;
+  }).catch(()=>{ S.pulsando = false; S.semServidor = true; pintarSinal(); reconectar(); return false; });
+}
+function acordarNuvem(){ if(!S.db) return; S.reconEm = 0; reconectar().then(()=>pulsoServidor(true)); }
+/* grava só os campos que mudaram (não recria documento apagado nem desfaz o que outro aparelho mudou) */
+function gravarCampos(ref, campos, apagar){
+  const dados = semVazios(campos);
+  (apagar||[]).forEach(k=>{ let v = null; try{ const FV = firebase.firestore.FieldValue; if(FV) v = FV.delete(); }catch(e){} dados[k] = v; });
+  let p; try{ p = ref.update(dados); }catch(e){ falhaGrave(e); return; }
+  S.pendentes++; pintarSinal(); vigiarFila();
+  p.then(()=>{ S.pendentes = Math.max(0,S.pendentes-1); pintarSinal(); })
+    .catch((e)=>{ S.pendentes = Math.max(0,S.pendentes-1); pintarSinal();
+      if((e&&e.code)!=="not-found"){ S.erro=(e&&e.code)||"falha"; aviso("<b>Não salvou na nuvem</b>"+esc(S.erro), 5000); } });
+}
+/* ── cardápio: cada alteração vai como "diferença" aplicada sobre o que está no servidor ── */
+function deltaProd(antes, depois){
+  const A = antes||[], D = depois||[], j = JSON.stringify;
+  const rem = A.filter(p=>!D.some(x=>x.id===p.id)).map(p=>p.id);
+  const put = D.filter(p=>{ const a = A.find(x=>x.id===p.id); return !a || j(a)!==j(p); });
+  const d = {rem, put};
+  if(A.filter(p=>D.some(x=>x.id===p.id)).map(p=>p.id).join("|") !== D.filter(p=>A.some(x=>x.id===p.id)).map(p=>p.id).join("|")) d.ordem = D.map(p=>p.id);
+  return (rem.length || put.length || d.ordem)? d : null;
+}
+function aplicarDeltaProd(arr, d){
+  let r = (arr||[]).filter(p=>!(d.rem||[]).includes(p.id)).map(p=>{ const n = (d.put||[]).find(x=>x.id===p.id); return n? JSON.parse(JSON.stringify(n)) : p; });
+  (d.put||[]).forEach(n=>{ if(!r.some(p=>p.id===n.id)) r.push(JSON.parse(JSON.stringify(n))); });
+  if(d.ordem){ const pos = new Map(d.ordem.map((id,i)=>[id,i]));
+    r = r.map((p,i)=>[p,i]).sort((a,b)=>((pos.has(a[0].id)? pos.get(a[0].id) : 1e6+a[1]) - (pos.has(b[0].id)? pos.get(b[0].id) : 1e6+b[1]))).map(x=>x[0]); }
+  return r;
+}
+function comPendProd(ev){
+  const ps = (S.pendProd||[]).filter(x=>x.ev===ev.id); if(!ps.length) return ev;
+  const c = Object.assign({}, ev); ps.forEach(x=>{ c.produtos = aplicarDeltaProd(c.produtos, x.d); }); return c;
+}
+function guardarPendProd(){ guardar("pendprod", (S.pendProd||[]).map(x=>({ev:x.ev, d:x.d, ts:x.ts, por:x.por}))); }
+function enviarPendProd(){
+  const fs = fsNuvem(); if(!S.db || !fs || S.pendRodando || !(S.pendProd||[]).length) return;
+  const x = S.pendProd[0]; S.pendRodando = true;
+  const ref = S.db.collection("eventos").doc(x.ev);
+  const campos = (s)=>({produtos: semVazios(aplicarDeltaProd(s.data().produtos||[], x.d)), editadoEm:x.ts, editadoPor:x.por||""});
   let p;
-  try{ p = dados===null ? ref.delete() : ref.set(semVazios(dados)); }
+  try{
+    p = (typeof fs.runTransaction==="function")
+      ? fs.runTransaction(t=>t.get(ref).then(s=>{ if(s.exists) t.update(ref, campos(s)); }))
+      : ref.get().then(s=>{ if(s.exists) return ref.update(campos(s)); });
+  }catch(e){ p = Promise.reject(e); }
+  p.then(()=>{ S.pendRodando = false; S.pendProd = S.pendProd.filter(y=>y!==x); guardarPendProd(); pintarSinal(); enviarPendProd(); })
+   .catch(()=>{ S.pendRodando = false; pintarSinal(); });
+}
+function enviarEvento(ev, atual){
+  const base = (S.eventos||[]).find(e=>e.id===ev.id) || null;
+  if(atual){ ev.editadoEm = Date.now(); ev.editadoPor = S.posto||""; S.evento = ev; }
+  const i = S.eventos.findIndex(e=>e.id===ev.id);
+  if(i>=0) S.eventos[i] = ev; else S.eventos.unshift(ev);
+  if(!atual && ev.id===S.evId) S.evento = ev;
+  if(!S.db){ guardar("local.eventos", S.eventos); return Promise.resolve(); }
+  const ref = S.db.collection("eventos").doc(ev.id);
+  const corpo = Object.assign({}, ev); delete corpo.id;
+  if(!base){ S.eventosNovos = S.eventosNovos || {}; S.eventosNovos[ev.id] = ev; return gravarNuvem(ref, corpo); }
+  if(base===ev){ gravarCampos(ref, corpo, []); return Promise.resolve(); }
+  const j = JSON.stringify, campos = {}, apagar = [];
+  new Set(Object.keys(base).concat(Object.keys(ev))).forEach(k=>{
+    if(k==="id" || k==="produtos" || j(base[k])===j(ev[k])) return;
+    if(ev[k]===undefined) apagar.push(k); else campos[k] = ev[k];
+  });
+  const d = deltaProd(base.produtos, ev.produtos);
+  if(d){ S.pendProd = S.pendProd || []; S.pendProd.push({ev:ev.id, d, ts:Date.now(), por:S.posto||""}); guardarPendProd(); enviarPendProd(); }
+  if(Object.keys(campos).length || apagar.length) gravarCampos(ref, campos, apagar);
+  pintarSinal();
+  return Promise.resolve();
+}
+function gravarNuvem(ref, dados, junta){
+  let p;
+  try{ p = dados===null ? ref.delete() : (junta? ref.set(semVazios(dados), {merge:true}) : ref.set(semVazios(dados))); }
   catch(e){ falhaGrave(e); return Promise.resolve(); }
-  S.pendentes++; pintarSinal();
+  S.pendentes++; pintarSinal(); vigiarFila();
   /* não espera o servidor: sem internet o Firebase guarda e envia depois */
   p.then(()=>{ S.pendentes = Math.max(0,S.pendentes-1); S.erro=""; if(S.nuvem!=="erro") S.nuvem="ok"; pintarSinal(); })
     .catch((e)=>{ S.pendentes = Math.max(0,S.pendentes-1); S.erro=(e&&e.code)||"falha"; S.nuvem="erro"; pintarSinal();
@@ -3608,11 +3705,13 @@ function falhaGrave(e){
     if(S.evId && S.evId!=="__"){ guardar("local."+S.evId+".blocos", S.blocos||{}); guardar("local."+S.evId+".clientes", S.clientes||[]); }
     if((S.pessoas||[]).length) guardar("local.pessoas", S.pessoas);
   }catch(x){}
-  S.forcarLocal = true; guardar("sync", false); guardar("ultimaFalha", S.erro);
+  S.forcarLocal = true; guardar("ultimaFalha", S.erro);
   S.assinaturas.forEach(a=>{ try{ a(); }catch(x){} }); S.assinaturas = [];
   iniciarLocal();
   aviso("<b>Nuvem indisponível aqui</b>Seguindo só neste aparelho · toque no selo do topo para detalhes", 6000);
 }
+/* aparelho que caiu para "só neste aparelho" por falha antiga volta a tentar a nuvem */
+if(lembrar("sync", true)===false && lembrar("ultimaFalha", "")){ guardar("sync", true); guardar("ultimaFalha", ""); }
 const querNuvem = ()=> !!(FIREBASE && window.firebase && LICENCA.ok && !S.forcarLocal && lembrar("sync", true) !== false);
 let fbApp = null;
 function iniciarNuvem(){
@@ -3638,6 +3737,14 @@ function iniciarNuvem(){
 }
 function assinarNuvem(){ try{ assinarNuvem2(); }catch(e){ falhaGrave(e); } }
 function assinarNuvem2(){
+  S.pendProd = S.pendProd || lembrar("pendprod", []) || [];
+  setTimeout(()=>{ vigiarFila(); pulsoServidor(true); }, 4000);
+  if(!assinarNuvem2.relogio){ assinarNuvem2.relogio = true;
+    setInterval(()=>pulsoServidor(false), 60000);
+    let saiu = 0;
+    document.addEventListener("visibilitychange", ()=>{ if(document.hidden){ saiu = Date.now(); return; } if(Date.now()-saiu > 25000) acordarNuvem(); else pulsoServidor(true); });
+    window.addEventListener("online", acordarNuvem); window.addEventListener("pageshow", ()=>pulsoServidor(true));
+  }
   S.assinaturas.forEach(a=>{ try{ a(); }catch(e){} }); S.assinaturas = [];
   const evAntes = S.evId; S.evId = "__";
   const falha = (e)=>{ S.nuvem="erro"; S.erro=(e&&e.code)||"falha"; pintarSinal(); desenhar(); };
@@ -3678,7 +3785,7 @@ function assinarNuvem2(){
     S.pessoas = snap.docs.map(d=>d.data()); desenhar();
   }, ()=>{}));
   S.assinaturas.push(S.db.collection("eventos").onSnapshot((snap)=>{
-    const daNuvem = snap.docs.map(d=>Object.assign({id:d.id}, d.data()));
+    const daNuvem = snap.docs.map(d=>comPendProd(Object.assign({id:d.id}, d.data())));
     Object.values(S.eventosNovos||{}).forEach(ev=>{ if(!daNuvem.some(x=>x.id===ev.id)) daNuvem.push(ev); else if(!snap.metadata.fromCache) delete S.eventosNovos[ev.id]; });
     S.eventos = daNuvem.filter(e=>e.tipo!=="mensal").sort((a,b)=>(b.criadoEm||0)-(a.criadoEm||0));
     S.evento = S.eventos.find(e=>e.id===S.evId) || null;
@@ -3755,7 +3862,8 @@ const haQuanto = (ts)=>{
 };
 function cardAparelhos(){
   if(!S.db) return "";
-  const lista = (S.aparelhos||[]).slice().sort((a,b)=>{
+  const removidos = (S.aparelhos||[]).filter(a=>a.removido);
+  const lista = (S.aparelhos||[]).filter(a=>!a.removido).sort((a,b)=>{
     const ord = {pendente:0, ativo:1, bloqueado:2};
     return ((b.gerente?1:0)-(a.gerente?1:0)) || (ord[a.situacao||"ativo"]-ord[b.situacao||"ativo"]) || ((b.visto||0)-(a.visto||0)); });
   const cor = {ativo:"var(--verde)", pendente:"var(--ambar)", bloqueado:"var(--vermelho, #9a2a1a)"};
@@ -3773,7 +3881,12 @@ function cardAparelhos(){
        <button class="bt bt-quieto" style="margin-top:10px;justify-content:space-between" data-acao="alterna-aprovar">
          <span>Aparelho novo precisa da minha liberação</span><span>${S.cfg && S.cfg.aprovarAparelhos? "SIM":"não"}</span></button>`
     : `<p class="nota">Só o dono e os gerentes (${esc(donos.map(a=>a.posto||"sem nome").join(", "))}) liberam e bloqueiam aparelhos. Aqui você só consulta.</p>`;
-  return `<div class="card"><h3>📱 Aparelhos<span class="sub-h">${lista.length} cadastrado(s)</span></h3>
+  const cardRem = (dono && removidos.length)? `<div class="card"><h3>🚫 Removidos<span class="sub-h">${removidos.length}</span></h3>
+    <p class="nota">Estes aparelhos tiveram o acesso removido e não entram mais sozinhos.</p>
+    ${removidos.map(a=>`<div class="item" style="gap:8px;align-items:center"><span class="cresce">${esc(a.posto||"sem nome")}<span class="sub">${esc(a.modelo||"")} · removido ${a.removidoEm? dataHora(a.removidoEm):""}</span></span>
+      <button class="bt bt-quieto bt-mini" style="width:auto;padding:0 10px" data-ap="liberar:${esc(a.id)}">Liberar de novo</button>
+      <button class="bt bt-quieto bt-mini" data-ap="apagar:${esc(a.id)}" aria-label="Apagar">✕</button></div>`).join("")}</div>` : "";
+  return cardRem + `<div class="card"><h3>📱 Aparelhos<span class="sub-h">${lista.length} cadastrado(s)</span></h3>
     ${topo}
     <div class="lista" style="margin-top:10px">${lista.map(a=>{
       const sit = a.situacao||"ativo", eu = a.id===S.dev;
@@ -3821,7 +3934,8 @@ function cardModMensal(){
 }
 function telaAparelhoTravado(){
   const pend = S.devSit==="pendente";
-  return `<div class="card" style="margin-top:0"><h3>${pend? "⏳ Aguardando liberação" : "🔒 Aparelho bloqueado"}</h3>
+  const rem = !!(meuAparelho()||{}).removido;
+  return `<div class="card" style="margin-top:0"><h3>${pend? "⏳ Aguardando liberação" : rem? "🚫 Acesso removido" : "🔒 Aparelho bloqueado"}</h3>
     <p class="nota">${pend? "Este aparelho é novo nesta licença. Peça ao responsável para liberar em <b>Ajustes → Aparelhos</b>. Assim que ele liberar, a tela abre sozinha."
       : "O responsável bloqueou este aparelho. As vendas feitas antes continuam guardadas na nuvem."}</p>
     ${pend && !S.posto? `<label class="rot" for="in-posto" style="margin-top:12px;display:block">Dê um nome a este aparelho (ex.: Caixa 2, Bar da pista)</label>
@@ -3886,10 +4000,10 @@ async function enviarLocaisParaNuvem(){
     if(!jaTem) gravarNuvem(S.db.collection("eventos").doc(ev.id), corpo);
     const blocos = lembrar("local."+ev.id+".blocos", {});
     for(const [id,b] of Object.entries(blocos)) gravarNuvem(S.db.collection("lanc").doc(id), Object.assign({ts:Date.now()}, b, {ev:ev.id}));
-    for(const c of lembrar("local."+ev.id+".clientes", [])) gravarNuvem(S.db.collection("clientes").doc(ev.id+"__"+c.slug), Object.assign({}, c, {ev:ev.id}));
+    for(const c of lembrar("local."+ev.id+".clientes", [])) { const cc = Object.assign({}, c, {ev:ev.id}); if(!cc.fone) delete cc.fone; gravarNuvem(S.db.collection("clientes").doc(ev.id+"__"+c.slug), cc, true); }
     guardar("enviado."+ev.id, true);
   }
-  for(const p of lembrar("local.pessoas", [])) gravarNuvem(S.db.collection("pessoas").doc(p.slug), p);
+  for(const p of lembrar("local.pessoas", [])){ const pp = Object.assign({}, p); if(!pp.fone) delete pp.fone; gravarNuvem(S.db.collection("pessoas").doc(p.slug), pp, true); }
   desenhar(); aviso("<b>Enviado para a nuvem</b>"+evs.length+" evento(s)", 4000);
 }
 
@@ -3944,6 +4058,9 @@ function pintarSinal(){
   else if(S.pendentes>0 && (S.nuvem!=="ok" || !navigator.onLine)){ classe += " pend"; rotulo = S.pendentes+" por enviar"; }
   else if(S.nuvem==="ligando"){ classe += " pend"; rotulo = "conectando…"; }
   else if(!navigator.onLine){ classe += " pend"; rotulo = "sem internet · salvando"; }
+  else if((S.pendProd||[]).length){ classe += " pend"; rotulo = "cardápio por enviar"; }
+  else if(S.filaPresa){ classe += " pend"; rotulo = "enviando…"; }
+  else if(S.semServidor){ classe += " pend"; rotulo = "reconectando…"; }
   else if(S.nuvem==="lenta"){ classe += " pend"; rotulo = "conectando…"; }
   el.className = classe; txt.textContent = rotulo;
 }
@@ -4938,7 +5055,7 @@ function telaAjustes(){
       <p class="nota" id="conf-dados">${C.validos.length} lançamento(s) · ${fmt(C.resumo.vendido)} vendidos · ${C.contas.length} cliente(s)</p>
     </div>
     `;
-  const nAp = (S.aparelhos||[]).length, nPend = (S.aparelhos||[]).filter(a=>a.situacao==="pendente").length;
+  const nAp = (S.aparelhos||[]).filter(a=>!a.removido).length, nPend = (S.aparelhos||[]).filter(a=>a.situacao==="pendente").length;
   const itemSec = (k, ic, titulo, sub, alerta)=>`<button class="conta" data-acao="secao" data-secao="${k}">
       <span style="font-size:26px;width:36px;text-align:center">${ic}</span>
       <span class="corpo"><span class="nome">${titulo}</span><span class="sub">${sub}</span></span>
@@ -5186,16 +5303,7 @@ function fecharVenda(forma, cliSlug, cliNome){
   fechaFolha();
   aviso(`<b>Venda registrada</b>R$ ${fmt(total)} · ${nomeForma(forma)}${cliNome? " · "+esc(cliNome):""}`);
 }
-async function salvarEventoDoc(ev){
-  ev.editadoEm = Date.now(); ev.editadoPor = S.posto||"";
-  S.evento = ev;
-  const i = S.eventos.findIndex(e=>e.id===ev.id);
-  if(i>=0) S.eventos[i] = ev; else S.eventos.unshift(ev);
-  if(!S.db){ guardar("local.eventos", S.eventos); return; }
-  S.eventosNovos = S.eventosNovos || {}; S.eventosNovos[ev.id] = ev;
-  const corpo = Object.assign({}, ev); delete corpo.id;
-  return gravarNuvem(S.db.collection("eventos").doc(ev.id), corpo);
-}
+async function salvarEventoDoc(ev){ return enviarEvento(ev, true); }
 async function definirEventoAtual(id){
   S.cfg = Object.assign({}, S.cfg, {ev:id});
   salvarCfg(); entrarNoEvento(id);
@@ -6192,8 +6300,8 @@ document.addEventListener("click", async (e)=>{
     const s = el.dataset.salvaPessoa;
     const nome = ($("pe-nome").value||"").trim(), fone = ($("pe-fone").value||"").trim();
     if(!nome){ aviso("<b>Falta o nome</b>"); return; }
-    await salvarPessoa({slug:s, nome, fone});
-    if(C.contas.some(c=>c.slug===s)) await salvarCliente({slug:s, nome, fone});
+    await salvarPessoa({slug:s, nome, fone, limpaFone:!fone});
+    if(C.contas.some(c=>c.slug===s)) await salvarCliente({slug:s, nome, fone, limpaFone:!fone});
     recalcular(); fechaFolha(); desenhar(); aviso("<b>Cadastro salvo</b>"+esc(nome)); return;
   }
   if((el = alvo("data-fiado-novo"))){
@@ -6232,7 +6340,8 @@ document.addEventListener("click", async (e)=>{
   if((el = alvo("data-salvar-cli"))){
     const c = C.contas.find(x=>x.slug===el.dataset.salvarCli);
     const nome = ($("ed-nome").value||"").trim() || c.nome;
-    await salvarCliente({slug:c.slug, nome, fone:($("ed-fone").value||"").trim()});
+    const foneEd = ($("ed-fone").value||"").trim();
+    await salvarCliente({slug:c.slug, nome, fone:foneEd, limpaFone:!foneEd});
     recalcular(); fechaFolha(); desenhar(); aviso("<b>Cliente salvo</b>"+esc(nome)); return;
   }
   if((el = alvo("data-copiar"))){
@@ -6311,7 +6420,7 @@ document.addEventListener("click", async (e)=>{
     if((op==="fazerdono" || op==="tirardono") && !souPrincipal()){ aviso("<b>Só o dono</b>cria ou tira gerentes", 4000); return; }
     if(op==="fazerdono"){ confirmar("Tornar gerente", `<b>${nome}</b><br><br>Esse aparelho passa a liberar e bloquear os aparelhos comuns. Não consegue mexer no seu.`, "Tornar gerente", "apdono:"+id, false); return; }
     if(op==="tirardono"){ refAparelho(id).set({gerente:false}, {merge:true}).catch(()=>{}); aviso("<b>"+nome+" deixou de ser gerente</b>"); return; }
-    if(op==="liberar"){ refAparelho(id).set({situacao:"ativo"}, {merge:true}).catch(()=>{}); aviso("<b>"+nome+" liberado</b>"); return; }
+    if(op==="liberar"){ refAparelho(id).set({situacao:"ativo", removido:false}, {merge:true}).catch(()=>{}); aviso("<b>"+nome+" liberado</b>"); return; }
     if(op==="bloquear"){ confirmar("Bloquear aparelho", `<b>${nome}</b> · ${esc((ap&&ap.modelo)||"")}<br><br>Ele trava na hora e só volta se você liberar.`, "Bloquear", "apbloq:"+id, true); return; }
     if(op==="cliente"){
       const nomes = [...new Set([...(S.pessoas||[]).map(x=>x.nome), ...(S.convites||[]).filter(c=>(c.tipo||"cliente")==="cliente").map(c=>c.nome)])].filter(Boolean).sort((x,y)=>x.localeCompare(y,"pt-BR"));
@@ -6329,7 +6438,8 @@ document.addEventListener("click", async (e)=>{
       aviso("<b>"+nome+"</b>agora é fornecedor: só vê e lança o estoque"); return; }
     if(op==="vender"){ refAparelho(id).set({comanda:false, cliente:false, fornecedor:false}, {merge:true}).catch(()=>{});
       aviso("<b>"+nome+"</b>volta a vender normalmente"); return; }
-    if(op==="remover"){ confirmar("Remover da lista", `<b>${nome}</b><br><br>O registro é apagado. As vendas dele continuam guardadas.`, "Remover", "aprem:"+id, true); return; }
+    if(op==="remover"){ confirmar("Remover acesso", `<b>${nome}</b><br><br>O aparelho sai da lista e <b>não entra mais sozinho</b>: fica guardado em "Removidos" e só volta se você liberar de novo. As vendas dele continuam guardadas.`, "Remover", "aprem:"+id, true); return; }
+    if(op==="apagar"){ confirmar("Apagar registro", `<b>${nome}</b><br><br>Apaga de vez o registro. Se esse aparelho abrir o sistema de novo, entra como aparelho novo.`, "Apagar", "apapaga:"+id, true); return; }
     return;
   }
   if((el = alvo("data-confirma"))){
@@ -6346,7 +6456,11 @@ document.addEventListener("click", async (e)=>{
     }
     if(tipo==="apdono" && souPrincipal()){ refAparelho(valor).set({gerente:true, situacao:"ativo"}, {merge:true}).catch(()=>{}); aviso("<b>Novo gerente</b>"); }
     if(tipo==="apbloq" && !((S.aparelhos||[]).find(x=>x.id===valor)||{}).gerente){ refAparelho(valor).set({situacao:"bloqueado"}, {merge:true}).catch(()=>{}); aviso("<b>Aparelho bloqueado</b>"); }
-    if(tipo==="aprem"){ refAparelho(valor).delete().catch(()=>{}); aviso("<b>Removido da lista</b>"); }
+    if(tipo==="aprem"){
+      refAparelho(valor).set({situacao:"bloqueado", removido:true, removidoEm:Date.now(), gerente:false, principal:false}, {merge:true}).catch(()=>{});
+      (S.convites||[]).filter(c=>c.usadoPor===valor && !c.revogado).forEach(c=>{ S.db.collection("convites").doc(c.id).set({revogado:true, revogadoEm:Date.now()}, {merge:true}).catch(()=>{}); });
+      vigiarFila(); aviso("<b>Acesso removido</b>Esse aparelho não entra mais sozinho", 4000); }
+    if(tipo==="apapaga"){ refAparelho(valor).delete().catch(()=>{}); aviso("<b>Registro apagado</b>"); }
     if(tipo==="apbloqtodos"){ (S.aparelhos||[]).filter(x=>x.id!==S.dev && !x.gerente && (x.situacao||"ativo")!=="bloqueado")
       .forEach(x=>refAparelho(x.id).set({situacao:"bloqueado"}, {merge:true}).catch(()=>{})); aviso("<b>Todos os outros bloqueados</b>"); }
     if(tipo==="convtira"){
