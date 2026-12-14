@@ -3356,22 +3356,70 @@ function naFila(tarefa){
 
 /* ═══════════ lançamentos ═══════════ */
 function abrirBloco(){
-  const meus = Object.values(S.blocos).filter(b=>b.dev===S.dev && b.ev===S.evId);
+  const meus = Object.values(S.blocos).filter(b=>b.dev===S.dev && b.ev===S.evId && (b.k||"")===ctxAparelho());
   let maior = null;
   meus.forEach(b=>{ if(!maior || b.n > maior.n) maior = b; });
   if(maior && (maior.itens||[]).length < LIMITE_BLOCO){
-    S.meuBloco = {ev:S.evId, dev:S.dev, posto:S.posto, n:maior.n, itens:(maior.itens||[]).slice()};
+    S.meuBloco = {ev:S.evId, dev:S.dev, k:ctxAparelho(), posto:S.posto, n:maior.n, itens:(maior.itens||[]).slice()};
   } else {
-    S.meuBloco = {ev:S.evId, dev:S.dev, posto:S.posto, n:(maior? maior.n+1 : 1), itens:[]};
+    S.meuBloco = {ev:S.evId, dev:S.dev, k:ctxAparelho(), posto:S.posto, n:(maior? maior.n+1 : 1), itens:[]};
   }
 }
-function idBloco(b){ return b.ev+"__"+b.dev+"__"+b.n; }
+const VERSAO_APP = "14/12 14:23";
+function ctxAparelho(){ if(!S.ctx){ S.ctx = lembrar("ctx", "") || ""; if(!S.ctx){ S.ctx = Math.random().toString(36).slice(2,7); guardar("ctx", S.ctx); } } return S.ctx; }
+function cardConferir(){
+  const r = C.resumo||{}, abertas = (C.contas||[]).filter(c=>c.saldo>0.004).length;
+  return `<div class="card"><h3>🔎 Conferir com outros aparelhos</h3>
+    <p class="nota">Os números abaixo têm que ser iguais em todos os aparelhos. Se algum estiver diferente, toque em <b>Conferir com o servidor</b> nos dois aparelhos.</p>
+    <div class="faixa" style="margin:10px 0 0;font-variant-numeric:tabular-nums">${esc((S.evento&&S.evento.nome)||"")}<br>
+      <b>${(C.validos||[]).length}</b> lançamento(s) · vendido <b>${fmt(r.vendido||0)}</b><br>
+      recebido <b>${fmt((r.caixa||0))}</b> · fiado em aberto <b>${fmt(r.aberto||0)}</b> em <b>${abertas}</b> conta(s)<br>
+      ${S.naoEnviados>0? `<b style="color:var(--vermelho)">⚠ ${S.naoEnviados} lançamento(s) deste aparelho ainda não chegaram no servidor</b>` : "✓ tudo deste aparelho está no servidor"}<br>
+      <span class="sub">versão ${VERSAO_APP}</span></div>
+    <div class="btns"><button class="bt bt-ouro" data-acao="conferir-nuvem">Conferir com o servidor</button></div>
+    ${S.confRes? `<div style="margin-top:10px">${S.confRes}</div>`:""}
+  </div>`;
+}
+async function conferirNuvem(){
+  S.confRes = `<p class="nota">Consultando o servidor…</p>`; desenhar();
+  try{
+    const snap = await S.db.collection("lanc").where("ev","==",S.evId).get({source:"server"});
+    const srv = {}; snap.docs.forEach(d=>{ srv[d.id] = d.data(); });
+    const idsSrv = new Set(); let nSrv = 0;
+    Object.values(srv).forEach(b=>(b.itens||[]).forEach(x=>{ idsSrv.add(x.id); nSrv++; }));
+    const faltam = [], idsAqui = new Set();
+    Object.entries(S.blocos).forEach(([id,b])=>{
+      if(b.ev!==S.evId) return;
+      (b.itens||[]).forEach(x=>idsAqui.add(x.id));
+      const f = (b.itens||[]).filter(x=>x && !idsSrv.has(x.id)); if(!f.length) return;
+      faltam.push(...f);
+      const base = srv[id]? (srv[id].itens||[]) : [];
+      const itens = base.concat(f).sort((x,y)=>(x.ts||0)-(y.ts||0));
+      const doc = {ev:b.ev, dev:b.dev, posto:b.posto, n:b.n, itens, ts:Date.now()}; if(b.k) doc.k = b.k;
+      gravarNuvem(S.db.collection("lanc").doc(id), doc);
+    });
+    let novos = 0;
+    Object.entries(srv).forEach(([id,b])=>{
+      const f = (b.itens||[]).filter(x=>x && !idsAqui.has(x.id)); if(!f.length) return;
+      novos += f.length;
+      const at = S.blocos[id] || {ev:b.ev, dev:b.dev, posto:b.posto, n:b.n, itens:[]}; if(b.k) at.k = b.k;
+      at.itens = (at.itens||[]).concat(f).sort((x,y)=>(x.ts||0)-(y.ts||0)); S.blocos[id] = at;
+    });
+    S.naoEnviados = 0; recalcular();
+    const desc = (x)=>`${dataHora(x.ts)} · ${esc(x.cliNome||"balcão")} · ${x.tipo==="pagamento"? "pagamento" : x.tipo==="cancelamento"? "desfeito" : "venda"} R$ ${fmt(x.total||0)}${x.posto? " · "+esc(x.posto):""}`;
+    S.confRes = `<div class="faixa" style="margin:0">Servidor: <b>${nSrv}</b> lançamento(s).<br>
+      ${faltam.length? `<b>${faltam.length}</b> estavam só neste aparelho e foram enviados agora:<br>${faltam.slice(0,30).map(desc).join("<br>")}` : "Nada faltando no servidor."}<br>
+      ${novos? `<b>${novos}</b> lançamento(s) do servidor não estavam neste aparelho e foram trazidos.` : "Este aparelho já tinha tudo do servidor."}</div>`;
+  }catch(e){ S.confRes = `<p class="nota">Não consegui falar com o servidor (${esc((e&&e.code)||"sem internet")}). Confira a internet e tente de novo.</p>`; }
+  desenhar();
+}
+function idBloco(b){ return b.ev+"__"+b.dev+"__"+b.n+(b.k? "_"+b.k : ""); }
 
 function lancar(reg){
   const completo = Object.assign({id:novoId(), ts:Date.now(), posto:S.posto, dev:S.dev}, reg);
   if(!S.meuBloco) abrirBloco();
   if(S.meuBloco.itens.length >= LIMITE_BLOCO){
-    S.meuBloco = {ev:S.evId, dev:S.dev, posto:S.posto, n:S.meuBloco.n+1, itens:[]};
+    S.meuBloco = {ev:S.evId, dev:S.dev, k:ctxAparelho(), posto:S.posto, n:S.meuBloco.n+1, itens:[]};
   }
   S.meuBloco.itens.push(completo);
   S.meuBloco.posto = S.posto;
@@ -3385,7 +3433,7 @@ function gravarBloco(){
   guardar("bloco."+idBloco(b), b);
   if(!S.db){ guardar("local."+S.evId+".blocos", S.blocos); return; }
   gravarNuvem(S.db.collection("lanc").doc(idBloco(b)),
-    {ev:b.ev, dev:b.dev, posto:b.posto, n:b.n, itens:b.itens, ts:Date.now()});
+    {ev:b.ev, dev:b.dev, k:b.k||ctxAparelho(), posto:b.posto, n:b.n, itens:b.itens, ts:Date.now()});
 }
 function salvarCliente(c){
   const doc = {ev:S.evId, slug:c.slug, nome:c.nome, fone:c.fone||"", ts:Date.now()};
@@ -3796,23 +3844,28 @@ function assinarEvento2(){
   const qL = S.db.collection("lanc").where("ev","==",S.evId).limit(2000);
   const uL = qL.onSnapshot((snap)=>{
     const novo = {};
-    snap.docs.forEach(d=>{ const x=d.data(); novo[d.id] = {ev:x.ev, dev:x.dev, posto:x.posto, n:x.n, itens:x.itens||[]}; });
+    snap.docs.forEach(d=>{ const x=d.data(); novo[d.id] = {ev:x.ev, dev:x.dev, posto:x.posto, n:x.n, itens:x.itens||[]}; if(x.k) novo[d.id].k = x.k; });
+    let naoEnv = 0; const doServidor = !snap.metadata.fromCache && !snap.metadata.hasPendingWrites;
     /* o que este aparelho lançou e ainda não chegou na nuvem não some: mantém e reenvia */
     for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i);
       if(!k || !k.startsWith(pref)) continue;
       try{ const b = JSON.parse(localStorage.getItem(k)), id = k.slice(12), c = novo[id];
         if(!b || b.ev!==S.evId || b.dev!==S.dev) continue;
-        if(!c || (c.itens||[]).length < (b.itens||[]).length){
-          novo[id] = {ev:b.ev, dev:b.dev, posto:b.posto, n:b.n, itens:b.itens||[]};
-          S.reenviadosBloco = S.reenviadosBloco || {};
-          if(!snap.metadata.fromCache && !snap.metadata.hasPendingWrites && (S.reenviadosBloco[id]||0) < 3){
-            S.reenviadosBloco[id] = (S.reenviadosBloco[id]||0) + 1;
-            gravarNuvem(S.db.collection("lanc").doc(id), {ev:b.ev, dev:b.dev, posto:b.posto, n:b.n, itens:b.itens||[], ts:Date.now()});
-          }
+        const ids = new Set(((c&&c.itens)||[]).map(x=>x.id));
+        const faltam = (b.itens||[]).filter(x=>x && !ids.has(x.id));
+        if(faltam.length){
+          const itens = ((c&&c.itens)||[]).concat(faltam).sort((x,y)=>(x.ts||0)-(y.ts||0));
+          novo[id] = {ev:b.ev, dev:b.dev, posto:b.posto, n:b.n, itens}; if(b.k||(c&&c.k)) novo[id].k = b.k||c.k;
+          S.reenvioEm = S.reenvioEm || {};
+          if(doServidor && Date.now()-(S.reenvioEm[id]||0) > 20000){
+            S.reenvioEm[id] = Date.now();
+            gravarNuvem(S.db.collection("lanc").doc(id), Object.assign({ts:Date.now()}, novo[id]));
+          } else naoEnv += faltam.length;
         }
       }catch(e){}
     }
     S.blocos = novo; abrirBloco();
+    if(!snap.metadata.fromCache) S.naoEnviados = naoEnv;
     if(!snap.metadata.fromCache && S.nuvem!=="erro") S.nuvem="ok";
     recalcular(); pintarSinal(); desenhar();
   }, (e)=>{ S.erro=(e&&e.code)||"falha"; S.nuvem="erro"; pintarSinal(); });
@@ -3887,6 +3940,7 @@ function pintarSinal(){
   let classe = "sinal", rotulo = "sincronizado";
   if(!S.db){ classe += " off"; rotulo = "só neste aparelho"; }
   else if(S.nuvem==="erro"){ classe += " pend"; rotulo = "erro na nuvem"; }
+  else if(S.naoEnviados>0){ classe += " pend"; rotulo = S.naoEnviados+" não enviado(s)"; }
   else if(S.pendentes>0 && (S.nuvem!=="ok" || !navigator.onLine)){ classe += " pend"; rotulo = S.pendentes+" por enviar"; }
   else if(S.nuvem==="ligando"){ classe += " pend"; rotulo = "conectando…"; }
   else if(!navigator.onLine){ classe += " pend"; rotulo = "sem internet · salvando"; }
@@ -4865,7 +4919,7 @@ function telaAjustes(){
         <button class="bt bt-quieto" data-acao="pdf-manual">📘 Manual do sistema (PDF)</button>
         <button class="bt bt-quieto" data-acao="trocar-org">Usar outra licença (outro organizador)</button></div>
     </div>
-    <p class="nota" style="text-align:center;margin:18px 0 6px">${esc(PRODUTO.nome)} · versão ${esc(PRODUTO.versao)}${PRODUTO.desenvolvedor? "<br>Desenvolvido por "+esc(PRODUTO.desenvolvedor):""}${PRODUTO.contato? " · "+esc(PRODUTO.contato):""}</p>`;
+    <p class="nota" style="text-align:center;margin:18px 0 6px">${esc(PRODUTO.nome)} · versão ${esc(PRODUTO.versao)} · ${VERSAO_APP}${PRODUTO.desenvolvedor? "<br>Desenvolvido por "+esc(PRODUTO.desenvolvedor):""}${PRODUTO.contato? " · "+esc(PRODUTO.contato):""}</p>`;
   if(sec==="dados") return voltar + `${FIREBASE? `<div class="card"><h3>☁️ Sincronização</h3>
       <p class="nota">${S.db? "Ligada: todos os aparelhos ativados com a mesma licença veem as mesmas vendas, contas e cardápio em tempo real. Sem internet, continua vendendo e envia quando o sinal voltar."
         : "Desligada: os dados ficam só neste aparelho."}</p>
@@ -4873,6 +4927,7 @@ function telaAjustes(){
         <span>Sincronizar entre aparelhos</span><span>${S.db?"SIM":"não"}</span></button>
       ${S.db && locaisParaEnviar().length? `<div class="btns"><button class="bt bt-ouro" data-acao="enviar-locais">Enviar ${locaisParaEnviar().length} evento(s) deste aparelho para a nuvem</button></div>`:""}
     </div>`:""}
+    ${S.db? cardConferir() : ""}
     <div class="card"><h3>Backup</h3>
       <p class="nota">${S.db? "Tudo fica salvo na nuvem e chega sozinho nos outros aparelhos. O backup é uma cópia extra para guardar no computador."
     : "Os dados ficam salvos <b>só neste aparelho</b>, no navegador. Faça backup ao fim de cada dia de evento e antes de limpar o navegador ou trocar de celular."}</p>
@@ -4898,7 +4953,7 @@ function telaAjustes(){
       ${itemSec("empresa","🏷","Minha empresa e licença", esc(LICENCA.nome||"")+" · "+(LICENCA.validade? "válida até "+esc(dataBR(LICENCA.validade)) : "vitalícia")+((S.modMensal!=null? S.modMensal : lembrar("modMensal",false))? " · 🏠 Bar Mensal":""))}
       ${itemSec("dados","☁️","Dados e backup", S.db? "sincronizado entre aparelhos · backup" : "só neste aparelho · backup")}
     </div>
-    <p class="nota" style="text-align:center;margin:18px 0 6px">${esc(PRODUTO.nome)} · versão ${esc(PRODUTO.versao)}${PRODUTO.desenvolvedor? "<br>Desenvolvido por "+esc(PRODUTO.desenvolvedor):""}${PRODUTO.contato? " · "+esc(PRODUTO.contato):""}</p>`;
+    <p class="nota" style="text-align:center;margin:18px 0 6px">${esc(PRODUTO.nome)} · versão ${esc(PRODUTO.versao)} · ${VERSAO_APP}${PRODUTO.desenvolvedor? "<br>Desenvolvido por "+esc(PRODUTO.desenvolvedor):""}${PRODUTO.contato? " · "+esc(PRODUTO.contato):""}</p>`;
 }
 
 /* ═══════════ folhas ═══════════ */
@@ -6676,6 +6731,7 @@ document.addEventListener("click", async (e)=>{
       } else aviso("<b>Senha errada</b>");
       return;
     }
+    if(a==="conferir-nuvem"){ conferirNuvem(); return; }
     if(a==="backup"){ entregar("backup_"+(slug(S.evento.nome)||"evento")+".json", backupAtual(), "application/json"); return; }
     if(a==="csv"){ entregar("vendas_"+(slug(S.evento.nome)||"evento")+".csv", csvAtual(), "text/csv;charset=utf-8"); return; }
     if(a==="fechamento"){ entregar("fechamento_"+(slug(S.evento.nome)||"evento")+".html", fechamentoHtml(), "text/html;charset=utf-8"); return; }
